@@ -1,0 +1,525 @@
+// App runtime wiring: TransferEngine + ManifestSyncService + SyncSession +
+// SignalingClient + AppState lifecycle. Owned by App.tsx and consumed by the
+// four screens through a tiny observable snapshot.
+import { AppState, type AppStateStatus } from 'react-native';
+import { ICE_SERVERS_FALLBACK } from '../config';
+import { Keystore } from '../storage/keystore';
+import {
+  applyPartnerSafetyConfirm,
+  getDbApi,
+  markSafetyMismatch,
+  type ArshDbApi,
+} from '../storage/db';
+import {
+  createExpoFileStore,
+  ensureAppDirectories,
+  type FileStore,
+} from '../storage/fs';
+import {
+  type ClipRow,
+  type ControlFrame,
+  type ManifestAbortFrame,
+  type ManifestBeginFrame,
+  type ManifestEndFrame,
+  type ManifestPageFrame,
+  type ManifestWantFrame,
+  type ProfileSyncFrame,
+  type SyncDataChannel,
+} from '../types/models';
+import { deriveSafetyCodeKey, deriveSignalingKey } from '../utils/crypto';
+import { encodeBinaryAudioFrame, isSafeUuidV4 } from '../utils/protocol';
+import { finalizeRecordedClip } from './audio';
+import {
+  handleAppBackgrounded,
+  relinkQuarantinedMatches,
+  runColdStartRecovery,
+  type LifecycleDeps,
+} from './lifecycle';
+import { ManifestSyncService, createManifestDb } from './manifestSync';
+import { fetchTurnCredentials } from './pairing';
+import { sendPushNudge } from './push';
+import { SignalingClient } from './signaling';
+import { TransferEngine, createTransferDb } from './transfer';
+import { SyncSession, type IceServerConfig, type SignalBody } from './webrtc';
+
+export type ChannelState = 'connecting' | 'open' | 'closed' | 'failed';
+
+export interface RuntimeSnapshot {
+  ready: boolean;
+  demoMode: boolean;
+  verified: boolean;
+  channelState: ChannelState;
+  partnerOnline: boolean;
+  partnerName: string;
+  myName: string;
+  syncAllowed: boolean;
+  storageAlert: boolean;
+  clipsVersion: number;
+  manifestGen: number;
+  lastError: string | null;
+}
+
+type Listener = (snapshot: RuntimeSnapshot) => void;
+
+export class ArshRuntime {
+  fs!: FileStore;
+  db!: ArshDbApi;
+  transfer!: TransferEngine;
+  manifest!: ManifestSyncService;
+
+  private signaling: SignalingClient | null = null;
+  private session: SyncSession | null = null;
+  private lifecycleDeps: LifecycleDeps | null = null;
+  private appStateSub: { remove: () => void } | null = null;
+  private initialized = false;
+  private connecting = false;
+  private manifestTimer: ReturnType<typeof setTimeout> | null = null;
+  private listeners = new Set<Listener>();
+  private state: RuntimeSnapshot = {
+    ready: false,
+    demoMode: false,
+    verified: false,
+    channelState: 'closed',
+    partnerOnline: false,
+    partnerName: 'Partner',
+    myName: 'Me',
+    syncAllowed: false,
+    storageAlert: false,
+    clipsVersion: 0,
+    manifestGen: 1,
+    lastError: null,
+  };
+
+  getSnapshot(): RuntimeSnapshot {
+    return { ...this.state };
+  }
+
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(patch: Partial<RuntimeSnapshot>): void {
+    this.state = { ...this.state, ...patch };
+    const snap = this.getSnapshot();
+    for (const l of this.listeners) l(snap);
+  }
+
+  /** Cold-start recovery runs strictly before sync or Vault rendering. */
+  async initialize(): Promise<RuntimeSnapshot> {
+    if (this.initialized) return this.getSnapshot();
+    ensureAppDirectories();
+    this.fs = createExpoFileStore();
+    this.db = await getDbApi();
+
+    const transferDb = createTransferDb(this.db);
+    const manifestDb = createManifestDb(this.db);
+
+    this.transfer = new TransferEngine(transferDb, this.fs, {
+      onStorageFullAlert: () => this.emit({ storageAlert: true }),
+      onCloseChannel: () => {
+        this.teardownTransport();
+      },
+      onClipCommitted: () => {
+        this.bumpClips();
+        this.scheduleManifestSync();
+      },
+    });
+
+    this.manifest = new ManifestSyncService(
+      manifestDb,
+      (json) => this.sendJsonRaw(json),
+      (ids) => this.transfer.enqueueResyncIds(ids),
+      {
+        onQuarantineRelinkAttempt: (entries) => relinkQuarantinedMatches(this.fs, entries),
+      }
+    );
+
+    const transfer = this.transfer;
+    const manifest = this.manifest;
+    const db = this.db;
+    this.lifecycleDeps = {
+      fs: this.fs,
+      transfer,
+      manifest,
+      closeTransport: () => this.closeTransportOnly(),
+      releaseWakeLock: () => undefined,
+      runRestoreJournalRecoveryHook: async () => undefined,
+      getAllClipIdsAndPresentState: () => db.getAllClipIdsAndPresentState(),
+      isTombstoned: (id) => db.isTombstoned(id),
+      markClipAudioMissing: (id) => db.markClipAudioMissing(id),
+      pruneSeenNoncesAndResumeSagas: async () => {
+        await db.pruneSeenNonces(Date.now() - 10 * 60_000);
+      },
+      resetSendingToQueued: () => db.resetSendingToQueued(),
+    };
+
+    await runColdStartRecovery(this.lifecycleDeps);
+
+    const profile = await this.db.getCoupleProfile();
+    const demoMode = profile?.is_demo_mode === 1;
+    const verified = profile?.pairing_verification_state === 'verified';
+    this.state = {
+      ...this.state,
+      ready: true,
+      demoMode,
+      verified,
+      partnerName: profile?.partner_name ?? 'Partner',
+      myName: profile?.my_name ?? 'Me',
+      manifestGen: profile?.manifest_gen ?? 1,
+    };
+
+    if (!this.appStateSub) {
+      this.appStateSub = AppState.addEventListener('change', (next) => {
+        void this.onAppStateChange(next);
+      });
+    }
+
+    this.initialized = true;
+    this.emit({});
+
+    if (profile && !demoMode && verified && profile.partner_device_id) {
+      void this.connect().catch((err) => {
+        this.emit({ lastError: err instanceof Error ? err.message : 'CONNECT_FAILED' });
+      });
+    }
+    return this.getSnapshot();
+  }
+
+  /** Called after PairingScreen finishes (verified or Solo Demo). */
+  async enterApp(): Promise<RuntimeSnapshot> {
+    if (!this.initialized) await this.initialize();
+    const profile = await this.db.getCoupleProfile();
+    const demoMode = profile?.is_demo_mode === 1;
+    const verified = profile?.pairing_verification_state === 'verified';
+    this.emit({
+      demoMode,
+      verified,
+      partnerName: profile?.partner_name ?? 'Partner',
+      myName: profile?.my_name ?? 'Me',
+      manifestGen: profile?.manifest_gen ?? this.state.manifestGen,
+    });
+    if (profile && !demoMode && verified && profile.partner_device_id && !this.session) {
+      void this.connect().catch((err) => {
+        this.emit({ lastError: err instanceof Error ? err.message : 'CONNECT_FAILED' });
+      });
+    }
+    return this.getSnapshot();
+  }
+
+  private bumpClips(): void {
+    void this.db.getManifestGen().then((gen) => {
+      this.emit({ clipsVersion: this.state.clipsVersion + 1, manifestGen: gen });
+    });
+  }
+
+  private scheduleManifestSync(): void {
+    if (this.manifestTimer) clearTimeout(this.manifestTimer);
+    this.manifestTimer = setTimeout(() => {
+      this.manifestTimer = null;
+      if (this.state.channelState === 'open' && this.transfer.isSyncAllowed()) {
+        void this.manifest.sendSnapshot().catch(() => undefined);
+      }
+    }, 100);
+  }
+
+  private sendJsonRaw(json: string): void {
+    const session = this.session;
+    if (!session) return;
+    try {
+      session.sendSerializedJson(json);
+    } catch {
+      // Channel closed mid-send; reconnect will resend a fresh snapshot.
+    }
+  }
+
+  // -------------------- connection --------------------
+
+  private async connect(): Promise<void> {
+    if (this.connecting || this.session) return;
+    this.connecting = true;
+    try {
+      const [roomId, sharedSecret, deviceId, profile] = await Promise.all([
+        Keystore.getRoomId(),
+        Keystore.getSharedSecret(),
+        Keystore.getDeviceId(),
+        this.db.getCoupleProfile(),
+      ]);
+      if (!roomId || !sharedSecret || !deviceId || !profile) return;
+      if (profile.is_demo_mode === 1 || !profile.partner_device_id) return;
+
+      const safetyCodeKey = deriveSafetyCodeKey(sharedSecret, roomId);
+      const signalingKey = deriveSignalingKey(sharedSecret, roomId);
+
+      const signaling = new SignalingClient({
+        roomId,
+        myDeviceId: deviceId,
+        signalingKey,
+        onSignal: async (body) => {
+          await this.session?.handleSignal(body);
+        },
+        onStatus: (status) => {
+          if (status === 'error') this.emit({ lastError: 'SIGNALING_ERROR' });
+        },
+        onPresence: (partnerOnline) => this.emit({ partnerOnline }),
+      });
+      this.signaling = signaling;
+
+      const session = new SyncSession({
+        roomId,
+        myDeviceId: deviceId,
+        peerDeviceId: profile.partner_device_id,
+        safetyCodeKey,
+        pairingVersion: profile.pairing_version,
+        myDisplayName: profile.my_name,
+        manifestGen: profile.manifest_gen,
+        pushToken: profile.my_push_token,
+        getLocalVerificationState: () => this.db.getVerificationState(),
+        onRemoteConfirmed: async () => {
+          const next = await applyPartnerSafetyConfirm();
+          this.emit({ verified: next === 'verified' });
+          return next;
+        },
+        onMismatch: async () => {
+          await markSafetyMismatch();
+          this.emit({ verified: false, lastError: 'PAIRING_MISMATCH' });
+          this.teardownTransport();
+        },
+        sendSignal: (body: SignalBody) => signaling.send(body),
+        getIceServers: async () => {
+          let iceServers: IceServerConfig[] = [];
+          try {
+            iceServers = await fetchTurnCredentials();
+          } catch {
+            iceServers = [];
+          }
+          return [...ICE_SERVERS_FALLBACK, ...iceServers];
+        },
+        onPeerProfile: (frame: ProfileSyncFrame) => {
+          void this.onPeerProfile(frame);
+        },
+        onControl: (frame: ControlFrame) => {
+          void this.routeControlFrame(frame);
+        },
+        onBinaryFrame: (frame) => {
+          try {
+            const raw = encodeBinaryAudioFrame(frame.id, frame.chunk);
+            void this.transfer.handleBinaryFrame(raw);
+          } catch {
+            // Malformed chunk already rejected by webrtc.ts decode.
+          }
+        },
+        onChannelState: (state) => {
+          this.onChannelState(state);
+        },
+      });
+      this.session = session;
+
+      await signaling.connect();
+      await session.start();
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  private async onPeerProfile(frame: ProfileSyncFrame): Promise<void> {
+    if (typeof frame.displayName === 'string' && frame.displayName !== this.state.partnerName) {
+      this.emit({ partnerName: frame.displayName });
+    }
+    const localGen = await this.db.getManifestGen();
+    if (frame.manifestGen !== localGen) {
+      this.scheduleManifestSync();
+    }
+  }
+
+  private onChannelState(state: 'connecting' | 'open' | 'closed' | 'failed'): void {
+    if (state === 'open') {
+      const dc = this.session?.getDataChannel() as SyncDataChannel | null | undefined;
+      if (dc) this.transfer.attachChannel(dc);
+      this.transfer.setSyncAllowed(true);
+      this.emit({
+        channelState: 'open',
+        syncAllowed: true,
+        verified: true,
+        lastError: null,
+      });
+      void this.manifest.sendSnapshot().catch(() => undefined);
+      return;
+    }
+    if (state === 'closed' || state === 'failed') {
+      this.transfer.detachChannel();
+      this.transfer.setSyncAllowed(false);
+      this.manifest.cancelAll();
+      this.emit({
+        channelState: state,
+        syncAllowed: false,
+        partnerOnline: false,
+      });
+      return;
+    }
+    this.emit({ channelState: 'connecting' });
+  }
+
+  private async routeControlFrame(frame: ControlFrame): Promise<void> {
+    switch (frame.type) {
+      case 'CLIP_META':
+      case 'CLIP_END':
+      case 'ACK':
+      case 'NACK':
+      case 'CLIP_ABORT':
+        await this.transfer.handleControlFrame(frame);
+        return;
+      case 'MANIFEST_BEGIN':
+      case 'MANIFEST_PAGE':
+      case 'MANIFEST_END':
+      case 'MANIFEST_WANT':
+      case 'MANIFEST_ABORT':
+        await this.manifest.handleFrame(
+          frame as
+            | ManifestBeginFrame
+            | ManifestPageFrame
+            | ManifestEndFrame
+            | ManifestWantFrame
+            | ManifestAbortFrame
+        );
+        if (frame.type === 'MANIFEST_END' || frame.type === 'MANIFEST_WANT') {
+          this.bumpClips();
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  private closeTransportOnly(): void {
+    this.transfer.detachChannel();
+    this.transfer.setSyncAllowed(false);
+    this.manifest.cancelAll();
+    try {
+      this.session?.teardown();
+    } catch {
+      // ignore
+    }
+    this.session = null;
+    const signaling = this.signaling;
+    this.signaling = null;
+    if (signaling) void signaling.close().catch(() => undefined);
+  }
+
+  private teardownTransport(): void {
+    this.closeTransportOnly();
+    this.emit({ channelState: 'closed', syncAllowed: false, partnerOnline: false });
+  }
+
+  private async onAppStateChange(next: AppStateStatus): Promise<void> {
+    if (next !== 'active') {
+      if (this.lifecycleDeps) {
+        try {
+          await handleAppBackgrounded(this.lifecycleDeps);
+        } catch {
+          // Teardown is best-effort.
+        }
+      }
+      this.emit({ channelState: 'closed', syncAllowed: false, partnerOnline: false });
+      return;
+    }
+    // Returning to foreground: reconnect if we have a verified pairing.
+    const profile = await this.db.getCoupleProfile().catch(() => null);
+    if (
+      profile &&
+      profile.is_demo_mode !== 1 &&
+      profile.pairing_verification_state === 'verified' &&
+      profile.partner_device_id &&
+      !this.session
+    ) {
+      void this.connect().catch(() => undefined);
+    }
+  }
+
+  // -------------------- app actions --------------------
+
+  async refresh(): Promise<void> {
+    if (!this.initialized) return;
+    this.bumpClips();
+  }
+
+  async getClips(): Promise<ClipRow[]> {
+    if (!this.initialized) return [];
+    return this.db.getAllClips();
+  }
+
+  async recordClip(
+    bytes: Uint8Array,
+    durationMs: number,
+    memoryNote: string | null
+  ): Promise<ClipRow | null> {
+    if (!this.initialized) return null;
+    const row = await finalizeRecordedClip(
+      {
+        fs: this.fs,
+        db: this.db,
+        transfer: this.transfer,
+        pushNudge: this.state.demoMode
+          ? undefined
+          : () => sendPushNudge('clip_waiting'),
+      },
+      { bytes, durationMs, memoryNote }
+    );
+    if (row) {
+      this.bumpClips();
+      this.scheduleManifestSync();
+    }
+    return row;
+  }
+
+  async deleteClip(id: string): Promise<void> {
+    if (!this.initialized || !isSafeUuidV4(id)) return;
+    await this.transfer.deleteClipLocally(id);
+    this.bumpClips();
+    this.scheduleManifestSync();
+  }
+
+  async toggleFavorite(id: string, favorite: boolean): Promise<void> {
+    if (!this.initialized) return;
+    await this.db.setFavorite(id, favorite);
+    // Personal metadata never bumps manifest_gen.
+    this.emit({ clipsVersion: this.state.clipsVersion + 1 });
+  }
+
+  async markPlayed(id: string): Promise<void> {
+    if (!this.initialized) return;
+    await this.db.recordPlayed(id, Date.now());
+    this.emit({ clipsVersion: this.state.clipsVersion + 1 });
+  }
+
+  async retryClip(id: string): Promise<void> {
+    if (!this.initialized) return;
+    await this.db.retryClipManually(id);
+    void this.transfer.pumpOutbound().catch(() => undefined);
+    this.bumpClips();
+  }
+
+  async sendImHere(): Promise<boolean> {
+    if (!this.initialized || this.state.demoMode) return false;
+    return sendPushNudge('partner_here');
+  }
+
+  dismissStorageAlert(): void {
+    this.emit({ storageAlert: false });
+  }
+
+  async dispose(): Promise<void> {
+    this.appStateSub?.remove();
+    this.appStateSub = null;
+    if (this.manifestTimer) {
+      clearTimeout(this.manifestTimer);
+      this.manifestTimer = null;
+    }
+    this.teardownTransport();
+    this.listeners.clear();
+    if (this.initialized) await this.db.close().catch(() => undefined);
+    this.initialized = false;
+  }
+}
+
+export const runtime = new ArshRuntime();

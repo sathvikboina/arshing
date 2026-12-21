@@ -21,10 +21,10 @@ arsh-monorepo/
         │   ├── types/models.ts               # wire + local contracts (spec §4, §7, §8)
         │   ├── storage/{fs,keystore,db}.ts   # dirs, Android Keystore sagas, SQLite v1 (4 tables, WAL)
         │   ├── utils/{crypto,pairingLink,protocol}.ts
-        │   ├── services/{pairing,signaling,signalingEnvelope,webrtc}.ts
-        │   └── screens/PairingScreen.tsx     # Screen 1: create/scan/solo, QR + TTL, safety-code gate
-        ├── __mocks__/quick-crypto-node.ts    # jest shim → node:crypto
-        └── __tests__/                        # 39 unit tests (HKDF vectors, safety code, link, frames, envelopes)
+        │   ├── services/{pairing,signaling,signalingEnvelope,webrtc,transfer,manifestSync,lifecycle,audio,push,runtime}.ts
+        │   └── screens/{PairingScreen,HomeScreen,VaultScreen,SettingsScreen}.tsx  # locked 4-screen V1
+        ├── __mocks__/{quick-crypto-node,expo-sqlite,expo-file-system}.ts
+        └── __tests__/                        # 61 unit/integration tests (Phase 1 + Phase 2 L–AA subsets)
 ```
 
 ## Commands
@@ -47,7 +47,7 @@ Mobile build-time env: `EXPO_PUBLIC_WORKER_URL`, `EXPO_PUBLIC_SUPABASE_URL`, `EX
 | `apps/worker` vitest (26 tests: A–G, AJ, AK, quotas, alarm chain) | **26/26 pass** |
 | `apps/worker` `tsc --noEmit` | pass |
 | `wrangler deploy --dry-run` | bundles OK; DO + 2 rate-limit + vars bindings resolve |
-| `apps/mobile` jest (39 tests: HKDF vs `node:crypto.hkdfSync`, safety code, proofMac, pairing link, binary frame codec, signaling envelope) | **39/39 pass** |
+| `apps/mobile` jest (61 tests: Phase 1 39 + Phase 2 transfer L–V, manifest S–U/Y–AA, lifecycle W/X, FileStore adapter) | **61/61 pass** |
 | `apps/mobile` `tsc --noEmit` | pass |
 | `expo config --type public` | loads branding; `allowBackup: false`; `arsh` scheme; `com.sathvik.voicejar` |
 | `expo prebuild --platform android --clean` | succeeds; generated `AndroidManifest.xml` has `android:allowBackup="false"` and both `arsh://` intent filters |
@@ -56,6 +56,7 @@ Mobile build-time env: `EXPO_PUBLIC_WORKER_URL`, `EXPO_PUBLIC_SUPABASE_URL`, `EX
 ## NOT verified here (needs hardware / accounts — Phase 0 gates still open)
 
 - Android 16 (API 36) native spike: `expo-file-system` handle write/close/atomic-rename + fsync, `expo-secure-store` byte cap, `expo-audio` `.m4a` size, `react-native-webrtc` 256 KB binary loop, `react-native-quick-crypto` JSI under Hermes.
+- Hardware-only Phase 2 tests remain: **I** (Wi-Fi 10×), **J** (Wi-Fi↔cellular TURN), **K** (dual-carrier CGNAT), real **W** (background mid-write with native handle), real **X** (5× swipe-kill during live transfer), real two-phone pairing (Test H), TURN smoke test, staging deploy, and the PBKDF2 600,000-iteration benchmark (Phase 3 backup). The JS logic for L–V, S–U, Y–AA and simulated W/X runs in Jest with real SQLite (`node:sqlite` shim) and real temp-dir filesystem shims.
 - Release `.aab` build + Test AN (no NDK installed here; Java 27 vs Gradle 17 requirement; GitHub Actions workflow is ready). **Risk found:** `node_modules/expo-sqlite/android/vec/*/vec.so` are 4 KB-aligned; confirm whether they land in the release AAB and upgrade/strip if so.
 - Live staging deploy, real Cloudflare Calls TURN minting, two-phone pairing, Test H on device, dual-carrier TURN, Solo Demo airplane-mode check, branding-rename-over-install (Test AL).
 - `expo-file-system` `FileHandle` in SDK 58 exposes `writeBytes`/`close` but **no explicit flush/fsync** in its public types — the spike must confirm durability or trigger the minimal Kotlin Expo Module fallback.
@@ -69,12 +70,16 @@ Mobile build-time env: `EXPO_PUBLIC_WORKER_URL`, `EXPO_PUBLIC_SUPABASE_URL`, `EX
 5. **SDK 58 splash:** `splash` is no longer a top-level `ExpoConfig` key; configured through the `expo-splash-screen` plugin.
 6. **`app.config.ts` import:** must import `./src/branding/brand.config.ts` with the explicit `.ts` extension for Expo's config loader (`allowImportingTsExtensions: true` in tsconfig).
 7. **`packages`/`applicationId`:** placeholder `com.sathvik.voicejar` is set in `app.config.ts` — **replace/freeze it before first Play upload** (never derived from the codename).
-8. **`src/services/webrtc.ts`:** Phase 1 scope only (signaling, `arsh-sync-v1` ordered DataChannel, `PROFILE_SYNC`, `SAFETY_CONFIRM` gate with `NACK(PAIRING_UNVERIFIED)` for audio/manifest frames, reconnect reconciliation, teardown). Audio transfer (16-step lifecycle, backpressure, duplicate guard) is Phase 2.
+8. **`src/services/webrtc.ts`:** Phase 1 pairing gate + `sendSerializedJson`/`getDataChannel` hooks for Phase 2; runtime attaches `TransferEngine` and `ManifestSyncService` once the channel opens and pairing is verified.
 9. **Reconstructed spec gaps** (PDF truncates table 2 and §4): `clips` tail columns (`delivered_at`, `received_at`, `is_favorite`, `played_count`, `last_played_at`), `deleted_clip_ids`, `seen_nonces`, and the tail of `SharedClipMetadata` + wire frames are marked `RECONSTRUCTED` in `src/storage/db.ts` / `src/types/models.ts`. Verify against the untruncated source if it exists.
-10. **`PairingScreen.tsx`** compiles and typechecks but has not been run on a device/emulator.
+10. **`PairingScreen.tsx` + Phase 2 screens** compile and typecheck but have not been run on a device/emulator.
+11. **Phase 2 test shims:** `expo-sqlite` is mocked with Node's built-in `node:sqlite` (`DatabaseSync`) so real SQL/CHECK constraints/transactions run in Jest; `expo-file-system` is mocked with a temp-dir-backed SDK 58 `File`/`Directory`/`Paths` implementation (the legacy built-in Expo mock only covers the old API). Two-phone tests use an isolated temp-root `FileStore`.
+12. **`STORAGE_FULL` pause** uses a fixed 120 s backoff without consuming one of the 5 send attempts; other retryable NACKs/timeouts use 5 s → 15 s → 45 s → 120 s and fail on the 5th attempt.
+13. **Settings** is the V1 Phase 2 stub (storage meter + tombstone diagnostics). `.arshbak` backup/restore, 90-day reclaim, Clear Local Jar and Relink are Phase 3 and intentionally not faked.
+14. **Audio recording options:** custom AAC-LC mono 44.1 kHz ~64 kbps `.m4a` (SDK 58 `LOW_QUALITY` preset uses `.3gp`/AMR on Android), UI auto-stop at 8.0 s, hard bounds 500–8,500 ms and ≤262,144 B.
 
-## Next (Phase 2 entry, after Phase 0/1 exit checklist is green)
+## Next (Phase 3)
 
-- Section 7 transfer engine: 16-step queue, 16 KB binary chunking with `bufferedAmountLowThreshold = 65536` / 128 KB pause, ACK/NACK backoff, validated duplicate guard, tombstone/reclaim truth table.
-- Section 8 `MANIFEST_SYNC` byte-paginated snapshot (60 KB / 400 entries), `MANIFEST_WANT`, follow-up fairness.
-- Screens 2–4: Home orb (3–8 s `.m4a`), Vault, Settings; `.arshbak` backup/restore; Relink saga UI.
+- `.arshbak` ARSH1 container (AES-256-GCM + PBKDF2-HMAC-SHA256 600k default, 310k–2M bounds, allowlisted ZIP, 16 MB / 256 KB / 10k entry caps) and journal-first restore with the 7-case cold-start recovery matrix.
+- Settings controls: backup/restore, opt-in 90-day reclaim, Clear Local Jar, Relink saga UI.
+- Device verification of hardware-only tests I, J, K, real W/X, Test H, staging deploy + TURN, release AAB 16 KB gate, and PBKDF2 600k benchmark.

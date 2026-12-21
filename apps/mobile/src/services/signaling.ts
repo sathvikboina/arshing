@@ -17,6 +17,7 @@ export interface SignalingClientOptions {
   onSignal: (body: unknown) => void | Promise<void>;
   onRejected?: (reason: EnvelopeRejection) => void;
   onStatus?: (status: 'connected' | 'disconnected' | 'error') => void;
+  onPresence?: (partnerOnline: boolean) => void;
 }
 
 export class SignalingClient {
@@ -39,6 +40,16 @@ export class SignalingClient {
     channel.on('broadcast', { event: 'signal' }, (message) => {
       void this.handlePayload((message as { payload?: unknown }).payload);
     });
+    if (this.opts.onPresence) {
+      channel.on('presence', { event: 'sync' }, () => {
+        if (this.closed) return;
+        const state = channel.presenceState() as Record<string, unknown[]>;
+        const partnerOnline = Object.keys(state).some(
+          (key) => key !== this.opts.myDeviceId && (state[key]?.length ?? 0) > 0
+        );
+        this.opts.onPresence?.(partnerOnline);
+      });
+    }
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('SIGNALING_SUBSCRIBE_TIMEOUT')), 10_000);
       channel.subscribe((status) => {
@@ -57,6 +68,11 @@ export class SignalingClient {
     }
     this.client = client;
     this.channel = channel;
+    try {
+      await channel.track({ deviceId: this.opts.myDeviceId, onlineAt: Date.now() });
+    } catch {
+      // Presence is best-effort; signaling still works without it.
+    }
     this.opts.onStatus?.('connected');
   }
 
@@ -98,5 +114,6 @@ export class SignalingClient {
       }
     }
     this.opts.onStatus?.('disconnected');
+    this.opts.onPresence?.(false);
   }
 }

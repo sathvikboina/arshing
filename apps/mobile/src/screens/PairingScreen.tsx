@@ -71,7 +71,11 @@ function formatCountdown(ms: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-export default function PairingScreen() {
+export default function PairingScreen({
+  onEnterApp,
+}: {
+  onEnterApp?: () => void;
+} = {}) {
   const [phase, setPhase] = useState<Phase>('choose');
   const [myName, setMyName] = useState('Me');
   const [busy, setBusy] = useState(false);
@@ -87,8 +91,16 @@ export default function PairingScreen() {
   const sessionRef = useRef<SyncSession | null>(null);
   const phaseRef = useRef<Phase>(phase);
   phaseRef.current = phase;
+  const enteredAppRef = useRef(false);
   const myNameRef = useRef(myName);
   myNameRef.current = myName;
+
+  useEffect(() => {
+    if ((phase === 'verified' || phase === 'demo') && onEnterApp && !enteredAppRef.current) {
+      enteredAppRef.current = true;
+      onEnterApp();
+    }
+  }, [phase, onEnterApp]);
 
   // ---------- session lifecycle ----------
 
@@ -561,7 +573,7 @@ export default function PairingScreen() {
       {phase === 'verified' && (
         <View style={styles.section}>
           <Text style={styles.heading}>{STRINGS.verified}</Text>
-          <Text style={styles.instruction}>Home, Vault and Settings arrive in Phase 2.</Text>
+          <Text style={styles.instruction}>Opening your private jar…</Text>
         </View>
       )}
 

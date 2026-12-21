@@ -1,0 +1,476 @@
+// Screen 2: Home — Press-and-Hold Orb, presence pill, optional 1-line note.
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AppState,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { File } from 'expo-file-system';
+import {
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
+import * as Haptics from 'expo-haptics';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { BRAND } from '../branding/brand.config';
+import { STRINGS } from '../i18n/en';
+import {
+  RECORDING_OPTIONS,
+  UI_MAX_RECORD_MS,
+} from '../services/audio';
+import { runtime } from '../services/runtime';
+import {
+  MAX_AUDIO_FILE_BYTES,
+  MAX_DURATION_MS,
+  MAX_MEMORY_NOTE_CHARS,
+  MIN_DURATION_MS,
+} from '../types/models';
+
+const CANCEL_SLIDE_PX = 80;
+const KEEP_AWAKE_TAG = 'arsh-recording';
+
+export default function HomeScreen() {
+  const [snap, setSnap] = useState(() => runtime.getSnapshot());
+  const [note, setNote] = useState('');
+  const [recording, setRecording] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [nudgeBusy, setNudgeBusy] = useState(false);
+
+  const recorder = useAudioRecorder(RECORDING_OPTIONS);
+
+  const recordingRef = useRef(false);
+  const gestureActiveRef = useRef(false);
+  const cancelRequestedRef = useRef(false);
+  const startedAtRef = useRef(0);
+  const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noteRef = useRef(note);
+  noteRef.current = note;
+
+  useEffect(() => runtime.subscribe(setSnap), []);
+
+  useEffect(() => {
+    return () => {
+      if (tickRef.current) clearInterval(tickRef.current);
+      if (heartbeatRef.current) clearInterval(heartbeatRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const clearRecordingTimers = useCallback(() => {
+    if (tickRef.current) {
+      clearInterval(tickRef.current);
+      tickRef.current = null;
+    }
+    if (heartbeatRef.current) {
+      clearInterval(heartbeatRef.current);
+      heartbeatRef.current = null;
+    }
+  }, []);
+
+  const resetRecordingState = useCallback(() => {
+    recordingRef.current = false;
+    gestureActiveRef.current = false;
+    cancelRequestedRef.current = false;
+    setRecording(false);
+    setCancelling(false);
+    setElapsedMs(0);
+    clearRecordingTimers();
+  }, [clearRecordingTimers]);
+
+  const deleteTempRecording = useCallback(async (uri: string | null | undefined) => {
+    if (!uri) return;
+    try {
+      const file = new File(uri);
+      if (file.exists) file.delete();
+    } catch {
+      // Cache cleanup is best-effort.
+    }
+  }, []);
+
+  const finishRecording = useCallback(
+    async (cancelled: boolean) => {
+      if (!recordingRef.current) return;
+      const durationMs = Date.now() - startedAtRef.current;
+      recordingRef.current = false;
+      clearRecordingTimers();
+      try {
+        await recorder.stop();
+      } catch {
+        // Recorder may have already stopped.
+      }
+      try {
+        await deactivateKeepAwake(KEEP_AWAKE_TAG);
+      } catch {
+        // ignore
+      }
+      try {
+        await setAudioModeAsync({ allowsRecording: false });
+      } catch {
+        // ignore
+      }
+      const uri = recorder.uri;
+      resetRecordingState();
+
+      if (cancelled) {
+        await deleteTempRecording(uri);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
+        showToast('Recording cancelled');
+        return;
+      }
+
+      if (durationMs < MIN_DURATION_MS) {
+        await deleteTempRecording(uri);
+        showToast('Too short — hold a little longer');
+        return;
+      }
+      if (durationMs > MAX_DURATION_MS) {
+        await deleteTempRecording(uri);
+        setError('Recording exceeded 8.5 seconds and was discarded.');
+        return;
+      }
+      if (!uri) {
+        setError('Recording file was not created.');
+        return;
+      }
+
+      try {
+        const file = new File(uri);
+        const bytes = await file.bytes();
+        await deleteTempRecording(uri);
+        if (bytes.byteLength < 1 || bytes.byteLength > MAX_AUDIO_FILE_BYTES) {
+          setError('Recording exceeded the 256 KB limit and was discarded.');
+          return;
+        }
+        const row = await runtime.recordClip(bytes, durationMs, noteRef.current);
+        if (!row) {
+          setError('Recording was outside the accepted 0.5–8.5 second range.');
+          return;
+        }
+        setNote('');
+        setError(null);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+          () => undefined
+        );
+        const demo = runtime.getSnapshot().demoMode;
+        showToast(demo ? 'Saved to your Vault' : 'Saved — sending when connected');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not save recording.');
+      }
+    },
+    [clearRecordingTimers, deleteTempRecording, recorder, resetRecordingState, showToast]
+  );
+
+  const beginRecording = useCallback(async () => {
+    if (recordingRef.current) return;
+    gestureActiveRef.current = true;
+    cancelRequestedRef.current = false;
+    setError(null);
+    try {
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        gestureActiveRef.current = false;
+        setError('Microphone permission is required to record a clip.');
+        return;
+      }
+      if (!gestureActiveRef.current) return; // released while permission dialog was up
+
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync(RECORDING_OPTIONS);
+      if (!gestureActiveRef.current) return;
+      if (cancelRequestedRef.current) {
+        gestureActiveRef.current = false;
+        return;
+      }
+
+      recorder.record();
+      recordingRef.current = true;
+      startedAtRef.current = Date.now();
+      setRecording(true);
+      setCancelling(false);
+      setElapsedMs(0);
+
+      try {
+        await activateKeepAwakeAsync(KEEP_AWAKE_TAG);
+      } catch {
+        // Wake lock is best-effort.
+      }
+
+      tickRef.current = setInterval(() => {
+        if (!recordingRef.current) return;
+        const ms = Date.now() - startedAtRef.current;
+        setElapsedMs(ms);
+        if (ms >= UI_MAX_RECORD_MS) {
+          void finishRecording(cancelRequestedRef.current);
+        }
+      }, 50);
+
+      heartbeatRef.current = setInterval(() => {
+        if (!recordingRef.current) return;
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+      }, 600);
+    } catch (err) {
+      gestureActiveRef.current = false;
+      recordingRef.current = false;
+      setError(err instanceof Error ? err.message : 'Could not start recording.');
+    }
+  }, [finishRecording, recorder]);
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        void beginRecording();
+      },
+      onPanResponderMove: (_evt, gesture) => {
+        if (!gestureActiveRef.current) return;
+        const shouldCancel = gesture.dx < -CANCEL_SLIDE_PX;
+        if (shouldCancel !== cancelRequestedRef.current) {
+          cancelRequestedRef.current = shouldCancel;
+          setCancelling(shouldCancel);
+          if (shouldCancel && recordingRef.current) {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
+          }
+        }
+      },
+      onPanResponderRelease: () => {
+        const cancelled = cancelRequestedRef.current;
+        gestureActiveRef.current = false;
+        if (recordingRef.current) {
+          void finishRecording(cancelled);
+        } else if (cancelled) {
+          cancelRequestedRef.current = false;
+          setCancelling(false);
+        }
+      },
+      onPanResponderTerminate: () => {
+        gestureActiveRef.current = false;
+        cancelRequestedRef.current = false;
+        if (recordingRef.current) void finishRecording(true);
+      },
+    })
+  ).current;
+
+  // Cancel any in-flight recording when leaving the foreground.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active' && recordingRef.current) {
+        gestureActiveRef.current = false;
+        void finishRecording(true);
+      }
+    });
+    return () => sub.remove();
+  }, [finishRecording]);
+
+  const onImHere = useCallback(async () => {
+    if (nudgeBusy) return;
+    setNudgeBusy(true);
+    try {
+      const ok = await runtime.sendImHere();
+      showToast(ok ? "Sent 'I'm here' nudge" : 'Nudge needs a connected pairing');
+    } finally {
+      setNudgeBusy(false);
+    }
+  }, [nudgeBusy, showToast]);
+
+  const online = snap.channelState === 'open';
+  const presenceLabel = snap.demoMode
+    ? 'Solo Demo'
+    : online && snap.partnerOnline
+      ? `${snap.partnerName} is here`
+      : online
+        ? 'Connected'
+        : 'Offline — clips wait safely';
+
+  const seconds = Math.min(UI_MAX_RECORD_MS, elapsedMs) / 1000;
+
+  return (
+    <View style={styles.root}>
+      <View style={styles.header}>
+        <View>
+          <Text style={styles.brand}>{BRAND.displayName}</Text>
+          <Text style={styles.greeting}>Hi {snap.myName}</Text>
+        </View>
+        <View style={[styles.presencePill, online && styles.presencePillOnline]}>
+          <View style={[styles.dot, online && styles.dotOnline]} />
+          <Text style={styles.presenceText}>{presenceLabel}</Text>
+        </View>
+      </View>
+
+      {snap.storageAlert && (
+        <View style={styles.alertBanner}>
+          <Text style={styles.alertText}>
+            Storage is almost full. Free space before receiving new clips.
+          </Text>
+          <Pressable onPress={() => runtime.dismissStorageAlert()}>
+            <Text style={styles.alertDismiss}>Dismiss</Text>
+          </Pressable>
+        </View>
+      )}
+
+      <View style={styles.orbArea}>
+        <View
+          {...panResponder.panHandlers}
+          style={[
+            styles.orb,
+            recording && styles.orbRecording,
+            cancelling && styles.orbCancelling,
+          ]}
+        >
+          <Text style={styles.orbTime}>
+            {recording ? seconds.toFixed(1) : 'Hold'}
+          </Text>
+          <Text style={styles.orbSub}>
+            {cancelling
+              ? 'Release to cancel'
+              : recording
+                ? 'Release to send'
+                : 'Press & hold'}
+          </Text>
+        </View>
+        <Text style={styles.hint}>
+          {cancelling
+            ? 'Slide back right to keep recording'
+            : 'Slide left while holding to cancel · 0.5–8.0 s'}
+        </Text>
+        {recording && (
+          <Text style={styles.maxHint}>Auto-stops at 8.0 s</Text>
+        )}
+      </View>
+
+      <View style={styles.noteBox}>
+        <Text style={styles.noteLabel}>One-line note (optional)</Text>
+        <TextInput
+          style={styles.noteInput}
+          value={note}
+          onChangeText={setNote}
+          editable={!recording}
+          maxLength={MAX_MEMORY_NOTE_CHARS}
+          placeholder="A small thought for this moment…"
+          placeholderTextColor="#5d6472"
+          returnKeyType="done"
+        />
+        <Text style={styles.noteCount}>
+          {note.length}/{MAX_MEMORY_NOTE_CHARS}
+        </Text>
+      </View>
+
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {toast ? <Text style={styles.toast}>{toast}</Text> : null}
+
+      <Pressable
+        style={[styles.imHere, snap.demoMode && styles.disabled]}
+        onPress={onImHere}
+        disabled={snap.demoMode || nudgeBusy}
+      >
+        <Text style={styles.imHereText}>{STRINGS.imHere}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, padding: 24, paddingTop: 48 },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  brand: {
+    color: '#f2b880',
+    fontSize: 13,
+    letterSpacing: 2,
+    textTransform: 'uppercase',
+  },
+  greeting: { color: '#f5f1ea', fontSize: 24, fontWeight: '600', marginTop: 4 },
+  presencePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#1a1e26',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    maxWidth: 190,
+  },
+  presencePillOnline: { backgroundColor: '#1d2a24' },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#5d6472' },
+  dotOnline: { backgroundColor: '#6fcf97' },
+  presenceText: { color: '#c9ced8', fontSize: 12, flexShrink: 1 },
+  alertBanner: {
+    marginTop: 16,
+    backgroundColor: '#3a2a1c',
+    borderRadius: 12,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  alertText: { color: '#f5d7b8', fontSize: 13, flex: 1 },
+  alertDismiss: { color: '#f2b880', fontWeight: '700', fontSize: 13 },
+  orbArea: { alignItems: 'center', marginTop: 36, marginBottom: 24 },
+  orb: {
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    backgroundColor: '#1a1e26',
+    borderWidth: 2,
+    borderColor: '#2a2f3a',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  orbRecording: {
+    backgroundColor: '#2b1f1a',
+    borderColor: '#f2b880',
+    transform: [{ scale: 1.04 }],
+  },
+  orbCancelling: {
+    backgroundColor: '#2a1a1a',
+    borderColor: '#ff8a8a',
+    transform: [{ scale: 0.96 }],
+  },
+  orbTime: { color: '#f5f1ea', fontSize: 40, fontWeight: '700' },
+  orbSub: { color: '#a8adb8', fontSize: 14, marginTop: 6 },
+  hint: { color: '#a8adb8', fontSize: 13, marginTop: 18, textAlign: 'center' },
+  maxHint: { color: '#f2b880', fontSize: 12, marginTop: 6 },
+  noteBox: { marginTop: 4 },
+  noteLabel: { color: '#a8adb8', fontSize: 13, marginBottom: 6 },
+  noteInput: {
+    borderColor: '#2a2f3a',
+    borderWidth: 1,
+    borderRadius: 10,
+    color: '#f5f1ea',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 15,
+  },
+  noteCount: { color: '#5d6472', fontSize: 11, alignSelf: 'flex-end', marginTop: 4 },
+  error: { color: '#ff8a8a', fontSize: 14, marginTop: 12 },
+  toast: { color: '#f2b880', fontSize: 14, marginTop: 12 },
+  imHere: {
+    marginTop: 'auto',
+    backgroundColor: '#2a2f3a',
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  disabled: { opacity: 0.4 },
+  imHereText: { color: '#f5f1ea', fontWeight: '600', fontSize: 15 },
+});

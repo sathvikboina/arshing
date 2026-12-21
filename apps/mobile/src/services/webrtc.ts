@@ -217,13 +217,22 @@ export class SyncSession {
 
   /** Sends a JSON control frame; enforces the 64 KB JSON frame cap. */
   sendJson(frame: ControlFrame | ProfileSyncFrame | SafetyConfirmFrame): void {
+    this.sendSerializedJson(JSON.stringify(frame));
+  }
+
+  /** Sends a pre-serialized JSON frame (used by MANIFEST_SYNC). */
+  sendSerializedJson(json: string): void {
     const dc = this.dc;
     if (this.closed || !dc || dc.readyState !== 'open') throw new Error('DATACHANNEL_NOT_OPEN');
-    const json = JSON.stringify(frame);
     if (new TextEncoder().encode(json).byteLength > MAX_JSON_FRAME_BYTES) {
       throw new Error('JSON_FRAME_TOO_LARGE');
     }
     dc.send(json);
+  }
+
+  /** Exposes the underlying ordered reliable DataChannel for the transfer engine. */
+  getDataChannel(): unknown {
+    return this.dc;
   }
 
   /** Proof MAC over this device's identity (spec §6). */

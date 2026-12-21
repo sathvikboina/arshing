@@ -11,12 +11,36 @@ export const MAX_AUDIO_CHUNK_BYTES = 16_384; // 16 KB
 export const MIN_BINARY_FRAME_BYTES = 38; // 1B ver + 36B UUID + 1B payload
 export const MAX_BINARY_FRAME_BYTES = 16_421; // 1B ver + 36B UUID + 16,384B payload
 
+export const MAX_DURATION_MS = 8_500;
+export const MIN_DURATION_MS = 500;
+export const MAX_MEMORY_NOTE_CHARS = 120;
+export const MAX_CONTEXT_TAG_CHARS = 64;
+export const MAX_MANIFEST_WANT_IDS = 500;
+export const FREE_SPACE_BUFFER_BYTES = 10_485_760; // 10 MB safety headroom
+export const ACK_TIMEOUT_MS = 10_000;
+export const DC_BUFFERED_LOW_THRESHOLD = 65_536; // 64 KB
+export const DC_BUFFERED_PAUSE_THRESHOLD = 131_072; // 128 KB
+export const RETRY_BACKOFF_MS = [5_000, 15_000, 45_000, 120_000] as const;
+export const MAX_SEND_ATTEMPTS = 5;
+export const MAX_MANIFEST_FOLLOW_UPS = 2;
+export const MANIFEST_COOLDOWN_MS = 5_000;
+export const TEARDOWN_WAIT_MS = 1_500;
+export const QUARANTINE_PURGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
 export type ClipDirection = 'sent' | 'received';
 export type OriginDirection = 'sent_by_sender' | 'originally_from_peer';
 export type AudioState = 'present' | 'reclaimed' | 'missing';
 export type TransferState = 'queued' | 'sending' | 'delivered' | 'failed' | 'received';
 export type PairingVerificationState = 'unverified' | 'local_confirmed' | 'verified' | 'mismatch';
 export type RegistrationOpState = 'prepared' | 'registering' | 'registered_local_commit_pending';
+
+export type ClipAbortReason = 'APP_BACKGROUNDED' | 'USER_DELETED' | 'CHANNEL_CLOSING';
+export type ManifestAbortReason =
+  | 'INVALID_SEQUENCE'
+  | 'DIGEST_MISMATCH'
+  | 'SCHEMA_ERROR'
+  | 'DISCONNECTED'
+  | 'APP_BACKGROUNDED';
 
 export type NackReason =
   | 'CHECKSUM_MISMATCH'
@@ -28,6 +52,29 @@ export type NackReason =
   | 'UNEXPECTED_CHUNK'
   | 'INVALID_FRAME'
   | 'PAIRING_UNVERIFIED';
+
+/** Local SQLite `clips` row (spec §3.2 + RECONSTRUCTED tail columns). */
+export interface ClipRow {
+  id: string;
+  direction: ClipDirection;
+  audio_state: AudioState;
+  local_uri: string | null;
+  file_size_bytes: number;
+  duration_ms: number;
+  checksum_sha256: string;
+  context_tag: string;
+  memory_note: string | null;
+  transfer_state: TransferState;
+  attempt_count: number;
+  next_retry_at: number | null;
+  last_error: string | null;
+  created_at: number;
+  delivered_at: number | null;
+  received_at: number | null;
+  is_favorite: 0 | 1;
+  played_count: number;
+  last_played_at: number | null;
+}
 
 export interface PendingRegistration {
   roomId: string;
@@ -119,7 +166,6 @@ export interface NackFrame {
   reason: NackReason;
 }
 
-// Phase 2 frame shapes (declared now so the protocol stays in one place).
 export interface ClipMetaFrame {
   type: 'CLIP_META';
   v: typeof WIRE_PROTOCOL_VERSION;
@@ -153,7 +199,7 @@ export interface ClipAbortFrame {
   type: 'CLIP_ABORT';
   v: typeof WIRE_PROTOCOL_VERSION;
   id: string;
-  reason: 'APP_BACKGROUNDED' | 'USER_DELETED';
+  reason: ClipAbortReason;
 }
 
 export interface ManifestBeginFrame {
@@ -178,6 +224,7 @@ export interface ManifestEndFrame {
   type: 'MANIFEST_END';
   v: typeof WIRE_PROTOCOL_VERSION;
   snapshotId: string;
+  totalPages: number;
   totalClipCount: number;
   digestSha256: string;
 }
@@ -187,9 +234,9 @@ export interface ManifestWantFrame {
   v: typeof WIRE_PROTOCOL_VERSION;
   snapshotId: string;
   requestedIds: string[];
-  maxRequestSize: 500;
+  maxRequestSize: typeof MAX_MANIFEST_WANT_IDS;
   audioRequired: true;
-  reason: 'missing_audio' | 'new_metadata' | 'repair';
+  reason: 'missing_local' | 'corrupt_repair';
   snapshotComplete: boolean;
 }
 
@@ -197,7 +244,7 @@ export interface ManifestAbortFrame {
   type: 'MANIFEST_ABORT';
   v: typeof WIRE_PROTOCOL_VERSION;
   snapshotId: string;
-  reason: 'INCOMPLETE' | 'DIGEST_MISMATCH' | 'INVALID_PAGE';
+  reason: ManifestAbortReason;
 }
 
 /** Frames allowed before pairing_verification_state === 'verified' (spec §6). */
@@ -207,13 +254,24 @@ export type PreVerificationFrame = ProfileSyncFrame | SafetyConfirmFrame;
 export type ControlFrame =
   | ProfileSyncFrame
   | SafetyConfirmFrame
-  | NackFrame
   | ClipMetaFrame
   | ClipEndFrame
   | AckFrame
+  | NackFrame
   | ClipAbortFrame
   | ManifestBeginFrame
   | ManifestPageFrame
   | ManifestEndFrame
   | ManifestWantFrame
   | ManifestAbortFrame;
+
+/** Minimal interface implemented by RTCDataChannel and Jest mocks alike. */
+export interface SyncDataChannel {
+  readonly readyState: 'connecting' | 'open' | 'closing' | 'closed';
+  bufferedAmount: number;
+  bufferedAmountLowThreshold: number;
+  send(data: string | ArrayBuffer | ArrayBufferView): void;
+  close(): void;
+  addEventListener(type: 'bufferedamountlow' | 'close' | 'error', cb: () => void): void;
+  removeEventListener(type: 'bufferedamountlow' | 'close' | 'error', cb: () => void): void;
+}

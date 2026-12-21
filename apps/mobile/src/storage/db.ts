@@ -1,15 +1,22 @@
-// Local SQLite schema (spec §3.2) — WAL, foreign_keys ON, user_version = 1,
-// 4 tables. couple_profile + clips prefix are verbatim from the spec; the
-// clips tail and tables 3–4 are reconstructed from §7–§9 & §17.1 (the PDF
-// truncates table 2) and marked RECONSTRUCTED below.
+// Local SQLite schema + data access (spec §3.2, §7, §8, §9) — WAL,
+// foreign_keys ON, user_version = 1, 4 tables. couple_profile + clips prefix
+// are verbatim from the spec; the clips tail and tables 3–4 are reconstructed
+// from §7–§9 & §17.1 (the PDF truncates table 2) and marked RECONSTRUCTED.
+//
+// `createArshDbApi(db)` lets tests open independent real SQLite databases (one
+// per simulated phone) while production uses the singleton `getDbApi()`.
 import * as SQLite from 'expo-sqlite';
-import { Paths } from 'expo-file-system';
-import type { PairingVerificationState } from '../types/models';
+import type {
+  ClipDirection,
+  ClipMetaFrame,
+  ClipRow,
+  PairingVerificationState,
+  SharedClipMetadata,
+} from '../types/models';
+import { MAX_SEND_ATTEMPTS, RETRY_BACKOFF_MS } from '../types/models';
 import { ensureDir, DIR_NAMES } from './fs';
 
 export const SCHEMA_VERSION = 1;
-
-let _db: SQLite.SQLiteDatabase | null = null;
 
 export interface CoupleProfileRow {
   id: number;
@@ -28,205 +35,761 @@ export interface CoupleProfileRow {
   paired_at: number;
 }
 
+export const SCHEMA_SQL = `
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  PRAGMA user_version = 1;
+
+  CREATE TABLE IF NOT EXISTS couple_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    my_name TEXT NOT NULL,
+    partner_name TEXT NOT NULL,
+    partner_device_id TEXT,
+    my_push_token TEXT,
+    partner_push_token TEXT,
+    is_demo_mode INTEGER NOT NULL DEFAULT 0 CHECK (is_demo_mode IN (0, 1)),
+    storage_warn_bytes INTEGER NOT NULL DEFAULT 262144000,
+    pairing_version INTEGER NOT NULL DEFAULT 1,
+    pairing_verification_state TEXT NOT NULL DEFAULT 'unverified'
+      CHECK (pairing_verification_state IN ('unverified', 'local_confirmed', 'verified', 'mismatch')),
+    partner_safety_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (partner_safety_confirmed IN (0, 1)),
+    manifest_gen INTEGER NOT NULL DEFAULT 1,
+    tombstone_gen INTEGER NOT NULL DEFAULT 0,
+    paired_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS clips (
+    id TEXT PRIMARY KEY,
+    direction TEXT NOT NULL CHECK (direction IN ('sent', 'received')),
+    audio_state TEXT NOT NULL CHECK (audio_state IN ('present', 'reclaimed', 'missing')),
+    local_uri TEXT,
+    file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes BETWEEN 1 AND 262144),
+    duration_ms INTEGER NOT NULL CHECK (duration_ms BETWEEN 500 AND 8500),
+    checksum_sha256 TEXT NOT NULL CHECK (length(checksum_sha256) = 64),
+    context_tag TEXT NOT NULL CHECK (length(context_tag) <= 64),
+    memory_note TEXT CHECK (memory_note IS NULL OR length(memory_note) <= 120),
+    transfer_state TEXT NOT NULL
+      CHECK (transfer_state IN ('queued', 'sending', 'delivered', 'failed', 'received')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    next_retry_at INTEGER,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    -- RECONSTRUCTED tail columns referenced in §7 & §8:
+    delivered_at INTEGER,
+    received_at INTEGER,
+    is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
+    played_count INTEGER NOT NULL DEFAULT 0 CHECK (played_count >= 0),
+    last_played_at INTEGER
+  );
+
+  -- RECONSTRUCTED Table 3 (referenced in §7.4, §8.3, §8.4, §17.1):
+  CREATE TABLE IF NOT EXISTS deleted_clip_ids (
+    id TEXT PRIMARY KEY,
+    deleted_at INTEGER NOT NULL
+  );
+
+  -- RECONSTRUCTED Table 4 (signaling replay protection; §9.2, §17.1):
+  CREATE TABLE IF NOT EXISTS seen_nonces (
+    nonce TEXT PRIMARY KEY,
+    seen_at INTEGER NOT NULL
+  );
+`;
+
+export async function initSchema(db: SQLite.SQLiteDatabase): Promise<void> {
+  await db.execAsync(SCHEMA_SQL);
+}
+
+// ============================================================================
+// Database API factory
+// ============================================================================
+
+export interface CommitReceivedClipInput {
+  meta: ClipMetaFrame;
+  expectedLocalDirection: ClipDirection;
+  localUri: string;
+  receivedAt: number;
+}
+
+export interface InsertRecordedClipInput {
+  id: string;
+  fileSizeBytes: number;
+  durationMs: number;
+  checksumSha256: string;
+  contextTag: string;
+  memoryNote: string | null;
+  createdAt: number;
+}
+
+export interface ArshDbApi {
+  readonly raw: SQLite.SQLiteDatabase;
+
+  // couple_profile
+  getCoupleProfile(): Promise<CoupleProfileRow | null>;
+  upsertCoupleProfile(p: {
+    myName: string;
+    partnerName: string;
+    partnerDeviceId: string | null;
+    isDemoMode?: boolean;
+    pairingVersion?: number;
+    verificationState?: PairingVerificationState;
+    pairedAt?: number;
+  }): Promise<void>;
+  setPartnerDeviceId(partnerDeviceId: string): Promise<void>;
+  markLocalCodesConfirmed(): Promise<PairingVerificationState>;
+  applyPartnerSafetyConfirm(): Promise<PairingVerificationState>;
+  markSafetyMismatch(): Promise<void>;
+  getManifestGen(): Promise<number>;
+  bumpManifestGen(): Promise<number>;
+  bumpTombstoneGen(): Promise<number>;
+  getVerificationState(): Promise<PairingVerificationState>;
+  getTombstoneCount(): Promise<number>;
+
+  // seen_nonces
+  isNonceSeen(nonce: string): Promise<boolean>;
+  rememberNonce(nonce: string, now?: number): Promise<void>;
+  pruneSeenNonces(cutoff: number): Promise<void>;
+
+  // clips
+  getClipById(id: string): Promise<ClipRow | null>;
+  getAllClips(): Promise<ClipRow[]>;
+  getAllClipIdsAndPresentState(): Promise<Array<{ id: string; audio_state: string }>>;
+  isTombstoned(id: string): Promise<boolean>;
+  getNextQueuedLiveClip(now: number): Promise<ClipRow | null>;
+  markSending(id: string): Promise<void>;
+  markMissingFile(id: string): Promise<void>;
+  markDeliveredIfSent(id: string, receivedAt: number): Promise<void>;
+  scheduleRetryOrFail(
+    id: string,
+    reason: string,
+    retryable: boolean,
+    fixedBackoffMs?: number,
+    now?: number
+  ): Promise<void>;
+  resetSendingToQueued(): Promise<void>;
+  markClipAudioMissing(id: string): Promise<void>;
+  markClipAudioPresentFromRelink(id: string, localUri: string): Promise<void>;
+  commitReceivedClip(input: CommitReceivedClipInput): Promise<void>;
+  deleteClipLocally(id: string, now: number): Promise<void>;
+  insertRecordedClip(input: InsertRecordedClipInput): Promise<void>;
+  setFavorite(id: string, favorite: boolean): Promise<void>;
+  recordPlayed(id: string, now: number): Promise<void>;
+  retryClipManually(id: string): Promise<void>;
+
+  // manifest
+  readManifestSnapshot(): Promise<{ manifestGen: number; clips: ClipRow[] }>;
+  applyRemoteSnapshot(
+    entries: SharedClipMetadata[],
+    relinkedIds?: string[]
+  ): Promise<{ wantMissingIds: string[]; wantRepairIds: string[]; relinkedIds: string[] }>;
+
+  // maintenance
+  runDbColdStartCleanup(now?: number): Promise<void>;
+  getAudioStorageBytes(): Promise<number>;
+  close(): Promise<void>;
+}
+
+export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDbApi> {
+  await initSchema(db);
+
+  const getCoupleProfile = () =>
+    db.getFirstAsync<CoupleProfileRow>('SELECT * FROM couple_profile WHERE id = 1');
+
+  const getManifestGen = async (): Promise<number> => {
+    const row = await db.getFirstAsync<{ manifest_gen: number }>(
+      'SELECT manifest_gen FROM couple_profile WHERE id = 1'
+    );
+    return row?.manifest_gen ?? 1;
+  };
+
+  const bumpManifestGen = async (): Promise<number> => {
+    await db.runAsync('UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1');
+    const row = await db.getFirstAsync<{ manifest_gen: number }>(
+      'SELECT manifest_gen FROM couple_profile WHERE id = 1'
+    );
+    return row?.manifest_gen ?? 1;
+  };
+
+  const api: ArshDbApi = {
+    raw: db,
+
+    // ---------- couple_profile ----------
+    getCoupleProfile,
+
+    async upsertCoupleProfile(p) {
+      await db.runAsync(
+        `INSERT INTO couple_profile
+           (id, my_name, partner_name, partner_device_id, is_demo_mode, pairing_version,
+            pairing_verification_state, partner_safety_confirmed, manifest_gen, tombstone_gen, paired_at)
+         VALUES (1, ?, ?, ?, ?, ?, ?, 0, 1, 0, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           my_name = excluded.my_name,
+           partner_name = excluded.partner_name,
+           partner_device_id = excluded.partner_device_id,
+           is_demo_mode = excluded.is_demo_mode,
+           pairing_version = excluded.pairing_version,
+           pairing_verification_state = excluded.pairing_verification_state`,
+        p.myName,
+        p.partnerName,
+        p.partnerDeviceId,
+        p.isDemoMode ? 1 : 0,
+        p.pairingVersion ?? 1,
+        p.verificationState ?? 'unverified',
+        p.pairedAt ?? Date.now()
+      );
+    },
+
+    async setPartnerDeviceId(partnerDeviceId) {
+      await db.runAsync('UPDATE couple_profile SET partner_device_id = ? WHERE id = 1', partnerDeviceId);
+    },
+
+    async markLocalCodesConfirmed() {
+      const row = await getCoupleProfile();
+      if (!row) throw new Error('NO_COUPLE_PROFILE');
+      if (row.pairing_verification_state === 'verified') return 'verified';
+      if (row.pairing_verification_state === 'mismatch') return 'mismatch';
+      const next: PairingVerificationState =
+        row.partner_safety_confirmed === 1 ? 'verified' : 'local_confirmed';
+      await db.runAsync('UPDATE couple_profile SET pairing_verification_state = ? WHERE id = 1', next);
+      return next;
+    },
+
+    async applyPartnerSafetyConfirm() {
+      const row = await getCoupleProfile();
+      if (!row) throw new Error('NO_COUPLE_PROFILE');
+      if (row.pairing_verification_state === 'mismatch') return 'mismatch';
+      const next: PairingVerificationState =
+        row.pairing_verification_state === 'local_confirmed' ||
+        row.pairing_verification_state === 'verified'
+          ? 'verified'
+          : 'unverified';
+      await db.runAsync(
+        'UPDATE couple_profile SET partner_safety_confirmed = 1, pairing_verification_state = ? WHERE id = 1',
+        next
+      );
+      return next;
+    },
+
+    async markSafetyMismatch() {
+      await db.runAsync("UPDATE couple_profile SET pairing_verification_state = 'mismatch' WHERE id = 1");
+    },
+
+    getManifestGen,
+    bumpManifestGen,
+
+    async bumpTombstoneGen() {
+      await db.runAsync('UPDATE couple_profile SET tombstone_gen = tombstone_gen + 1 WHERE id = 1');
+      const row = await db.getFirstAsync<{ tombstone_gen: number }>(
+        'SELECT tombstone_gen FROM couple_profile WHERE id = 1'
+      );
+      return row?.tombstone_gen ?? 0;
+    },
+
+    async getVerificationState() {
+      const row = await db.getFirstAsync<{ pairing_verification_state: PairingVerificationState }>(
+        'SELECT pairing_verification_state FROM couple_profile WHERE id = 1'
+      );
+      return row?.pairing_verification_state ?? 'unverified';
+    },
+
+    async getTombstoneCount() {
+      const row = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM deleted_clip_ids');
+      return row?.n ?? 0;
+    },
+
+    // ---------- seen_nonces ----------
+    async isNonceSeen(nonce) {
+      const row = await db.getFirstAsync<{ nonce: string }>(
+        'SELECT nonce FROM seen_nonces WHERE nonce = ?',
+        nonce
+      );
+      return row !== null;
+    },
+
+    async rememberNonce(nonce, now = Date.now()) {
+      await db.runAsync('INSERT OR IGNORE INTO seen_nonces (nonce, seen_at) VALUES (?, ?)', nonce, now);
+    },
+
+    async pruneSeenNonces(cutoff) {
+      await db.runAsync('DELETE FROM seen_nonces WHERE seen_at < ?', cutoff);
+    },
+
+    // ---------- clips ----------
+    async getClipById(id) {
+      return db.getFirstAsync<ClipRow>('SELECT * FROM clips WHERE id = ?', id);
+    },
+
+    async getAllClips() {
+      return db.getAllAsync<ClipRow>('SELECT * FROM clips ORDER BY created_at DESC, id ASC');
+    },
+
+    async getAllClipIdsAndPresentState() {
+      return db.getAllAsync<{ id: string; audio_state: string }>(
+        'SELECT id, audio_state FROM clips ORDER BY id ASC'
+      );
+    },
+
+    async isTombstoned(id) {
+      const row = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM deleted_clip_ids WHERE id = ?',
+        id
+      );
+      return row !== null;
+    },
+
+    async getNextQueuedLiveClip(now) {
+      return db.getFirstAsync<ClipRow>(
+        `SELECT * FROM clips
+         WHERE direction = 'sent' AND transfer_state = 'queued' AND audio_state = 'present'
+           AND (next_retry_at IS NULL OR next_retry_at <= ?)
+         ORDER BY created_at ASC, id ASC
+         LIMIT 1`,
+        now
+      );
+    },
+
+    async markSending(id) {
+      await db.runAsync(
+        "UPDATE clips SET transfer_state = 'sending' WHERE id = ? AND direction = 'sent' AND transfer_state = 'queued'",
+        id
+      );
+    },
+
+    async markMissingFile(id) {
+      await db.runAsync(
+        `UPDATE clips
+         SET audio_state = 'missing', local_uri = NULL, transfer_state = 'failed', last_error = 'FILE_MISSING'
+         WHERE id = ?`,
+        id
+      );
+    },
+
+    async markDeliveredIfSent(id, receivedAt) {
+      await db.runAsync(
+        `UPDATE clips SET transfer_state = 'delivered', delivered_at = ?, last_error = NULL
+         WHERE id = ? AND direction = 'sent' AND transfer_state != 'delivered'`,
+        receivedAt,
+        id
+      );
+    },
+
+    async scheduleRetryOrFail(id, reason, retryable, fixedBackoffMs, now = Date.now()) {
+      const row = await db.getFirstAsync<ClipRow>('SELECT * FROM clips WHERE id = ?', id);
+      if (!row) return;
+      const attempts = row.attempt_count + 1;
+      if (!retryable) {
+        await db.runAsync(
+          `UPDATE clips SET transfer_state = 'failed', attempt_count = ?, next_retry_at = NULL, last_error = ?
+           WHERE id = ?`,
+          attempts,
+          reason,
+          id
+        );
+        return;
+      }
+      if (fixedBackoffMs !== undefined) {
+        // Pause (e.g. STORAGE_FULL): back off without consuming an attempt.
+        await db.runAsync(
+          `UPDATE clips SET transfer_state = 'queued', next_retry_at = ?, last_error = ?
+           WHERE id = ?`,
+          now + fixedBackoffMs,
+          reason,
+          id
+        );
+        return;
+      }
+      if (attempts >= MAX_SEND_ATTEMPTS) {
+        await db.runAsync(
+          `UPDATE clips SET transfer_state = 'failed', attempt_count = ?, next_retry_at = NULL, last_error = ?
+           WHERE id = ?`,
+          attempts,
+          reason,
+          id
+        );
+        return;
+      }
+      const backoff = RETRY_BACKOFF_MS[Math.min(attempts - 1, RETRY_BACKOFF_MS.length - 1)];
+      await db.runAsync(
+        `UPDATE clips SET transfer_state = 'queued', attempt_count = ?, next_retry_at = ?, last_error = ?
+         WHERE id = ?`,
+        attempts,
+        now + backoff,
+        reason,
+        id
+      );
+    },
+
+    async resetSendingToQueued() {
+      await db.runAsync("UPDATE clips SET transfer_state = 'queued' WHERE transfer_state = 'sending'");
+    },
+
+    async markClipAudioMissing(id) {
+      await db.runAsync(
+        "UPDATE clips SET audio_state = 'missing', local_uri = NULL WHERE id = ?",
+        id
+      );
+    },
+
+    async markClipAudioPresentFromRelink(id, localUri) {
+      await db.runAsync(
+        `UPDATE clips
+         SET audio_state = 'present', local_uri = ?,
+             transfer_state = CASE WHEN direction = 'sent' THEN 'delivered' ELSE 'received' END,
+             attempt_count = 0, next_retry_at = NULL, last_error = NULL
+         WHERE id = ?`,
+        localUri,
+        id
+      );
+    },
+
+    async commitReceivedClip(input) {
+      const { meta, expectedLocalDirection, localUri, receivedAt } = input;
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        const existing = await txn.getFirstAsync<ClipRow>(
+          'SELECT * FROM clips WHERE id = ?',
+          meta.id
+        );
+        const isSent = expectedLocalDirection === 'sent';
+        if (existing) {
+          // Repair / resync: restore present, preserve is_favorite / played_count / last_played_at.
+          await txn.runAsync(
+            `UPDATE clips
+             SET audio_state = 'present', local_uri = ?, transfer_state = ?,
+                 delivered_at = COALESCE(delivered_at, ?),
+                 received_at = COALESCE(received_at, ?),
+                 memory_note = COALESCE(NULLIF(memory_note, ''), ?),
+                 context_tag = CASE WHEN context_tag = '' THEN ? ELSE context_tag END,
+                 attempt_count = 0, next_retry_at = NULL, last_error = NULL
+             WHERE id = ?`,
+            localUri,
+            isSent ? 'delivered' : 'received',
+            isSent ? receivedAt : null,
+            isSent ? null : receivedAt,
+            meta.memoryNote,
+            meta.contextTag,
+            meta.id
+          );
+        } else {
+          await txn.runAsync(
+            `INSERT INTO clips (
+               id, direction, audio_state, local_uri, file_size_bytes, duration_ms,
+               checksum_sha256, context_tag, memory_note, transfer_state,
+               attempt_count, next_retry_at, last_error, created_at,
+               delivered_at, received_at, is_favorite, played_count, last_played_at
+             ) VALUES (?, ?, 'present', ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, 0, 0, NULL)`,
+            meta.id,
+            expectedLocalDirection,
+            localUri,
+            meta.fileSizeBytes,
+            meta.durationMs,
+            meta.checksumSha256,
+            meta.contextTag,
+            meta.memoryNote,
+            isSent ? 'delivered' : 'received',
+            meta.createdAt,
+            isSent ? receivedAt : null,
+            isSent ? null : receivedAt
+          );
+        }
+        await txn.runAsync('UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1');
+      });
+    },
+
+    async deleteClipLocally(id, now) {
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        await txn.runAsync('DELETE FROM clips WHERE id = ?', id);
+        await txn.runAsync(
+          'INSERT OR REPLACE INTO deleted_clip_ids (id, deleted_at) VALUES (?, ?)',
+          id,
+          now
+        );
+        await txn.runAsync(
+          'UPDATE couple_profile SET manifest_gen = manifest_gen + 1, tombstone_gen = tombstone_gen + 1 WHERE id = 1'
+        );
+      });
+    },
+
+    async insertRecordedClip(input) {
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        await txn.runAsync(
+          `INSERT INTO clips (
+             id, direction, audio_state, local_uri, file_size_bytes, duration_ms,
+             checksum_sha256, context_tag, memory_note, transfer_state,
+             attempt_count, next_retry_at, last_error, created_at,
+             delivered_at, received_at, is_favorite, played_count, last_played_at
+           ) VALUES (?, 'sent', 'present', ?, ?, ?, ?, ?, ?, 'queued', 0, NULL, NULL, ?, NULL, NULL, 0, 0, NULL)`,
+          input.id,
+          `arsh/vault/${input.id}.m4a`,
+          input.fileSizeBytes,
+          input.durationMs,
+          input.checksumSha256,
+          input.contextTag,
+          input.memoryNote,
+          input.createdAt
+        );
+        await txn.runAsync('UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1');
+      });
+    },
+
+    async setFavorite(id, favorite) {
+      // Personal metadata — NEVER bumps manifest_gen.
+      await db.runAsync('UPDATE clips SET is_favorite = ? WHERE id = ?', favorite ? 1 : 0, id);
+    },
+
+    async recordPlayed(id, now) {
+      // Personal metadata — NEVER bumps manifest_gen.
+      await db.runAsync(
+        'UPDATE clips SET played_count = played_count + 1, last_played_at = ? WHERE id = ?',
+        now,
+        id
+      );
+    },
+
+    async retryClipManually(id) {
+      await db.runAsync(
+        `UPDATE clips SET transfer_state = 'queued', attempt_count = 0, next_retry_at = NULL, last_error = NULL
+         WHERE id = ? AND direction = 'sent' AND audio_state = 'present' AND transfer_state = 'failed'`,
+        id
+      );
+    },
+
+    // ---------- manifest ----------
+    async readManifestSnapshot() {
+      let manifestGen = 1;
+      let clips: ClipRow[] = [];
+      // Single read transaction: manifest_gen + all clips frozen together.
+      await db.withTransactionAsync(async () => {
+        const p = await db.getFirstAsync<{ manifest_gen: number }>(
+          'SELECT manifest_gen FROM couple_profile WHERE id = 1'
+        );
+        manifestGen = p?.manifest_gen ?? 1;
+        clips = await db.getAllAsync<ClipRow>('SELECT * FROM clips ORDER BY id ASC');
+      });
+      return { manifestGen, clips };
+    },
+
+    async applyRemoteSnapshot(entries, relinkedIds = []) {
+      const wantMissingIds: string[] = [];
+      const wantRepairIds: string[] = [];
+      const relinkedSet = new Set(relinkedIds);
+      let bumped = false;
+
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        for (const e of entries) {
+          // Row 7: Directional tombstone — ignore completely, never resurrect!
+          const tomb = await txn.getFirstAsync<{ id: string }>(
+            'SELECT id FROM deleted_clip_ids WHERE id = ?',
+            e.id
+          );
+          if (tomb) continue;
+
+          const localDir: ClipDirection =
+            e.originDirection === 'originally_from_peer' ? 'sent' : 'received';
+          const existing = await txn.getFirstAsync<ClipRow>(
+            'SELECT * FROM clips WHERE id = ?',
+            e.id
+          );
+          const relinked = relinkedSet.has(e.id);
+
+          if (!existing) {
+            // Rows 1 & 2: no local row, no tombstone.
+            await txn.runAsync(
+              `INSERT INTO clips (
+                 id, direction, audio_state, local_uri, file_size_bytes, duration_ms,
+                 checksum_sha256, context_tag, memory_note, transfer_state,
+                 attempt_count, next_retry_at, last_error, created_at,
+                 delivered_at, received_at, is_favorite, played_count, last_played_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, 0, 0, NULL)`,
+              e.id,
+              localDir,
+              relinked ? 'present' : 'missing',
+              relinked ? `arsh/vault/${e.id}.m4a` : null,
+              e.fileSizeBytes,
+              e.durationMs,
+              e.checksumSha256,
+              e.contextTag,
+              e.memoryNote,
+              localDir === 'sent' ? 'delivered' : 'received',
+              e.createdAt,
+              e.deliveredAt,
+              e.receivedAt
+            );
+            bumped = true;
+            if (!relinked && e.peerHasPlayableAudio) wantMissingIds.push(e.id);
+            continue;
+          }
+
+          // Row 6: intentional reclaim is never re-downloaded.
+          if (existing.audio_state === 'reclaimed') continue;
+
+          // Never overwrite conflicting local direction or checksum.
+          if (existing.direction !== localDir || existing.checksum_sha256 !== e.checksumSha256) {
+            continue;
+          }
+
+          if (existing.audio_state === 'present') {
+            // Row 5: keep local file untouched; merge nullable timestamps only.
+            await txn.runAsync(
+              `UPDATE clips
+               SET delivered_at = COALESCE(delivered_at, ?),
+                   received_at  = COALESCE(received_at, ?)
+               WHERE id = ?`,
+              e.deliveredAt,
+              e.receivedAt,
+              e.id
+            );
+            continue;
+          }
+
+          // Rows 3 & 4: local 'missing' -> fill blank shared metadata.
+          if (relinked) {
+            await txn.runAsync(
+              `UPDATE clips
+               SET audio_state = 'present', local_uri = ?,
+                   transfer_state = CASE WHEN direction = 'sent' THEN 'delivered' ELSE 'received' END,
+                   memory_note = COALESCE(NULLIF(memory_note, ''), ?),
+                   context_tag = CASE WHEN context_tag = '' THEN ? ELSE context_tag END,
+                   delivered_at = COALESCE(delivered_at, ?),
+                   received_at = COALESCE(received_at, ?),
+                   attempt_count = 0, next_retry_at = NULL, last_error = NULL
+               WHERE id = ?`,
+              `arsh/vault/${e.id}.m4a`,
+              e.memoryNote,
+              e.contextTag,
+              e.deliveredAt,
+              e.receivedAt,
+              e.id
+            );
+            continue;
+          }
+          await txn.runAsync(
+            `UPDATE clips
+             SET memory_note = COALESCE(NULLIF(memory_note, ''), ?),
+                 context_tag = CASE WHEN context_tag = '' THEN ? ELSE context_tag END,
+                 delivered_at = COALESCE(delivered_at, ?),
+                 received_at = COALESCE(received_at, ?)
+             WHERE id = ?`,
+            e.memoryNote,
+            e.contextTag,
+            e.deliveredAt,
+            e.receivedAt,
+            e.id
+          );
+          if (e.peerHasPlayableAudio) wantRepairIds.push(e.id);
+        }
+
+        if (bumped) {
+          await txn.runAsync('UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1');
+        }
+      });
+
+      return { wantMissingIds, wantRepairIds, relinkedIds: [...relinkedSet] };
+    },
+
+    // ---------- maintenance ----------
+    async runDbColdStartCleanup(now = Date.now()) {
+      const nonceCutoff = now - 10 * 60_000;
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        await txn.runAsync('DELETE FROM seen_nonces WHERE seen_at < ?', nonceCutoff);
+        await txn.runAsync("UPDATE clips SET transfer_state = 'queued' WHERE transfer_state = 'sending'");
+      });
+    },
+
+    async getAudioStorageBytes() {
+      const row = await db.getFirstAsync<{ total: number }>(
+        "SELECT COALESCE(SUM(CASE WHEN audio_state = 'present' THEN file_size_bytes ELSE 0 END), 0) AS total FROM clips"
+      );
+      return row?.total ?? 0;
+    },
+
+    async close() {
+      try {
+        await (db as unknown as { closeAsync?: () => Promise<void> }).closeAsync?.();
+      } catch {
+        // best effort
+      }
+    },
+  };
+
+  return api;
+}
+
+// ============================================================================
+// Production singleton
+// ============================================================================
+
+let _db: SQLite.SQLiteDatabase | null = null;
+let _api: ArshDbApi | null = null;
+
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
   if (_db) return _db;
   const dbDir = ensureDir(DIR_NAMES.db);
-  // openDatabaseAsync's 3rd argument is the directory path/URI holding the db file.
   _db = await SQLite.openDatabaseAsync('arsh.db', {}, dbDir.uri);
-  await _db.execAsync(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-    PRAGMA user_version = 1;
-
-    CREATE TABLE IF NOT EXISTS couple_profile (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      my_name TEXT NOT NULL,
-      partner_name TEXT NOT NULL,
-      partner_device_id TEXT,
-      my_push_token TEXT,
-      partner_push_token TEXT,
-      is_demo_mode INTEGER NOT NULL DEFAULT 0 CHECK (is_demo_mode IN (0, 1)),
-      storage_warn_bytes INTEGER NOT NULL DEFAULT 262144000,
-      pairing_version INTEGER NOT NULL DEFAULT 1,
-      pairing_verification_state TEXT NOT NULL DEFAULT 'unverified'
-        CHECK (pairing_verification_state IN ('unverified', 'local_confirmed', 'verified', 'mismatch')),
-      partner_safety_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (partner_safety_confirmed IN (0, 1)),
-      manifest_gen INTEGER NOT NULL DEFAULT 1,
-      tombstone_gen INTEGER NOT NULL DEFAULT 0,
-      paired_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS clips (
-      id TEXT PRIMARY KEY,
-      direction TEXT NOT NULL CHECK (direction IN ('sent', 'received')),
-      audio_state TEXT NOT NULL CHECK (audio_state IN ('present', 'reclaimed', 'missing')),
-      local_uri TEXT,
-      file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes BETWEEN 1 AND 262144),
-      duration_ms INTEGER NOT NULL CHECK (duration_ms BETWEEN 500 AND 8500),
-      checksum_sha256 TEXT NOT NULL CHECK (length(checksum_sha256) = 64),
-      context_tag TEXT NOT NULL CHECK (length(context_tag) <= 64),
-      memory_note TEXT CHECK (memory_note IS NULL OR length(memory_note) <= 120),
-      transfer_state TEXT NOT NULL
-        CHECK (transfer_state IN ('queued', 'sending', 'delivered', 'failed', 'received')),
-      attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
-      next_retry_at INTEGER,
-      last_error TEXT,
-      created_at INTEGER NOT NULL,
-      -- RECONSTRUCTED tail columns referenced in §7 & §8:
-      delivered_at INTEGER,
-      received_at INTEGER,
-      is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
-      played_count INTEGER NOT NULL DEFAULT 0 CHECK (played_count >= 0),
-      last_played_at INTEGER
-    );
-
-    -- RECONSTRUCTED Table 3 (referenced in §7.4, §8.3, §8.4, §17.1):
-    CREATE TABLE IF NOT EXISTS deleted_clip_ids (
-      id TEXT PRIMARY KEY,
-      deleted_at INTEGER NOT NULL
-    );
-
-    -- RECONSTRUCTED Table 4 (signaling replay protection; §9.2, §17.1):
-    CREATE TABLE IF NOT EXISTS seen_nonces (
-      nonce TEXT PRIMARY KEY,
-      seen_at INTEGER NOT NULL
-    );
-  `);
+  await initSchema(_db);
   return _db;
 }
 
-/** Test-only hook to drop the cached handle. */
-export function resetDbHandleForTests(): void {
+export async function getDbApi(): Promise<ArshDbApi> {
+  if (_api) return _api;
+  _api = await createArshDbApi(await getDb());
+  return _api;
+}
+
+/** Test-only hook to drop the cached handle (closes the underlying db). */
+export async function resetDbHandleForTests(): Promise<void> {
+  if (_api) await _api.close();
+  else if (_db) {
+    try {
+      await (_db as unknown as { closeAsync?: () => Promise<void> }).closeAsync?.();
+    } catch {
+      // ignore
+    }
+  }
+  _api = null;
   _db = null;
 }
 
-/** Cold-start step 4 & 5: prune stale signaling nonces and reset stuck 'sending' rows. */
+// ---------- singleton wrappers (used by Phase 1 pairing code) ----------
+
 export async function runDbColdStartCleanup(now = Date.now()): Promise<void> {
-  const db = await getDb();
-  const nonceCutoff = now - 10 * 60_000;
-  await db.withTransactionAsync(async () => {
-    await db.runAsync('DELETE FROM seen_nonces WHERE seen_at < ?', nonceCutoff);
-    await db.runAsync("UPDATE clips SET transfer_state = 'queued' WHERE transfer_state = 'sending'");
-  });
+  return (await getDbApi()).runDbColdStartCleanup(now);
 }
 
 export async function getAudioStorageBytes(): Promise<number> {
-  const db = await getDb();
-  const row = await db.getFirstAsync<{ total: number }>(
-    "SELECT COALESCE(SUM(CASE WHEN audio_state = 'present' THEN file_size_bytes ELSE 0 END), 0) AS total FROM clips"
-  );
-  return row?.total ?? 0;
+  return (await getDbApi()).getAudioStorageBytes();
 }
 
-// ---------- seen_nonces (signaling replay guard) ----------
-
 export async function isNonceSeen(nonce: string): Promise<boolean> {
-  const db = await getDb();
-  const row = await db.getFirstAsync<{ nonce: string }>(
-    'SELECT nonce FROM seen_nonces WHERE nonce = ?',
-    nonce
-  );
-  return row !== null;
+  return (await getDbApi()).isNonceSeen(nonce);
 }
 
 export async function rememberNonce(nonce: string, now = Date.now()): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('INSERT OR IGNORE INTO seen_nonces (nonce, seen_at) VALUES (?, ?)', nonce, now);
+  return (await getDbApi()).rememberNonce(nonce, now);
 }
-
-// ---------- couple_profile ----------
 
 export async function getCoupleProfile(): Promise<CoupleProfileRow | null> {
-  const db = await getDb();
-  return db.getFirstAsync<CoupleProfileRow>('SELECT * FROM couple_profile WHERE id = 1');
+  return (await getDbApi()).getCoupleProfile();
 }
 
-export async function upsertCoupleProfile(p: {
-  myName: string;
-  partnerName: string;
-  partnerDeviceId: string | null;
-  isDemoMode?: boolean;
-  pairingVersion?: number;
-  verificationState?: PairingVerificationState;
-  pairedAt?: number;
-}): Promise<void> {
-  const db = await getDb();
-  await db.runAsync(
-    `INSERT INTO couple_profile
-       (id, my_name, partner_name, partner_device_id, is_demo_mode, pairing_version,
-        pairing_verification_state, partner_safety_confirmed, manifest_gen, tombstone_gen, paired_at)
-     VALUES (1, ?, ?, ?, ?, ?, ?, 0, 1, 0, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       my_name = excluded.my_name,
-       partner_name = excluded.partner_name,
-       partner_device_id = excluded.partner_device_id,
-       is_demo_mode = excluded.is_demo_mode,
-       pairing_version = excluded.pairing_version,
-       pairing_verification_state = excluded.pairing_verification_state`,
-    p.myName,
-    p.partnerName,
-    p.partnerDeviceId,
-    p.isDemoMode ? 1 : 0,
-    p.pairingVersion ?? 1,
-    p.verificationState ?? 'unverified',
-    p.pairedAt ?? Date.now()
-  );
+export async function upsertCoupleProfile(p: Parameters<ArshDbApi['upsertCoupleProfile']>[0]): Promise<void> {
+  return (await getDbApi()).upsertCoupleProfile(p);
 }
 
 export async function setPartnerDeviceId(partnerDeviceId: string): Promise<void> {
-  const db = await getDb();
-  await db.runAsync('UPDATE couple_profile SET partner_device_id = ? WHERE id = 1', partnerDeviceId);
+  return (await getDbApi()).setPartnerDeviceId(partnerDeviceId);
 }
 
-/**
- * User tapped "Codes Match": unverified -> local_confirmed, or verified when
- * partner_safety_confirmed = 1. Idempotent if already local_confirmed/verified.
- */
 export async function markLocalCodesConfirmed(): Promise<PairingVerificationState> {
-  const db = await getDb();
-  const row = await getCoupleProfile();
-  if (!row) throw new Error('NO_COUPLE_PROFILE');
-  if (row.pairing_verification_state === 'verified') return 'verified';
-  if (row.pairing_verification_state === 'mismatch') return 'mismatch';
-  const next: PairingVerificationState = row.partner_safety_confirmed === 1 ? 'verified' : 'local_confirmed';
-  await db.runAsync(
-    "UPDATE couple_profile SET pairing_verification_state = ? WHERE id = 1",
-    next
-  );
-  return next;
+  return (await getDbApi()).markLocalCodesConfirmed();
 }
 
-/**
- * Valid partner SAFETY_CONFIRM(confirmed): partner_safety_confirmed = 1, promote
- * to verified when locally confirmed. Idempotent for the same pairingVersion.
- */
 export async function applyPartnerSafetyConfirm(): Promise<PairingVerificationState> {
-  const db = await getDb();
-  const row = await getCoupleProfile();
-  if (!row) throw new Error('NO_COUPLE_PROFILE');
-  if (row.pairing_verification_state === 'mismatch') return 'mismatch';
-  const next: PairingVerificationState =
-    row.pairing_verification_state === 'local_confirmed' || row.pairing_verification_state === 'verified'
-      ? 'verified'
-      : 'unverified';
-  await db.runAsync(
-    'UPDATE couple_profile SET partner_safety_confirmed = 1, pairing_verification_state = ? WHERE id = 1',
-    next
-  );
-  return next;
+  return (await getDbApi()).applyPartnerSafetyConfirm();
 }
 
 export async function markSafetyMismatch(): Promise<void> {
-  const db = await getDb();
-  await db.runAsync("UPDATE couple_profile SET pairing_verification_state = 'mismatch' WHERE id = 1");
+  return (await getDbApi()).markSafetyMismatch();
 }
 
-/** Increment manifest_gen (only on shared metadata/tombstone mutations). */
 export async function bumpManifestGen(): Promise<number> {
-  const db = await getDb();
-  await db.runAsync('UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1');
-  const row = await db.getFirstAsync<{ manifest_gen: number }>(
-    'SELECT manifest_gen FROM couple_profile WHERE id = 1'
-  );
-  return row?.manifest_gen ?? 1;
+  return (await getDbApi()).bumpManifestGen();
 }
