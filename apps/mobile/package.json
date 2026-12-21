@@ -40,7 +40,8 @@
     "web": "expo start --web",
     "test": "jest",
     "typecheck": "tsc --noEmit",
-    "prebuild": "expo prebuild --platform android --clean"
+    "prebuild": "expo prebuild --platform android --clean",
+    "postinstall": "node scripts/patch-react-native-gradle-plugin.js"
   },
   "private": true
 }
