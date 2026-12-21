@@ -5,8 +5,8 @@ export interface Env {
   ROOM_DO: DurableObjectNamespace<ArshRoomDO>;
   REGISTER_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> };
   CLAIM_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> };
-  TURN_KEY_ID?: string;
-  TURN_API_TOKEN?: string;
+  TURN_USERNAME?: string;
+  TURN_PASSWORD?: string;
   EXPO_ACCESS_TOKEN?: string;
   PUSH_TITLE: string;
   PUSH_BODY_CLIP_WAITING: string;
@@ -537,23 +537,22 @@ export class ArshRoomDO extends DurableObject<Env> {
   }
 
   private async executeTurnFetch(): Promise<Response> {
-    if (!this.env.TURN_KEY_ID || !this.env.TURN_API_TOKEN) {
+    if (!this.env.TURN_USERNAME || !this.env.TURN_PASSWORD) {
       return jsonResponse(503, { error: 'TURN_UNCONFIGURED' });
     }
-    const resp = await fetch(
-      `https://rtc.live.cloudflare.com/v1/turn/keys/${this.env.TURN_KEY_ID}/credentials/generate`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.env.TURN_API_TOKEN}`,
-          'content-type': 'application/json',
+    return jsonResponse(200, {
+      iceServers: [
+        { urls: 'stun:stun.cloudflare.com:3478' },
+        {
+          urls: [
+            'turn:free.expressturn.com:3478?transport=udp',
+            'turn:free.expressturn.com:3478?transport=tcp',
+          ],
+          username: this.env.TURN_USERNAME,
+          credential: this.env.TURN_PASSWORD,
         },
-        body: JSON.stringify({ ttl: 300 }),
-      }
-    );
-    if (!resp.ok) return jsonResponse(502, { error: 'TURN_UPSTREAM_ERROR' });
-    const data = (await resp.json()) as Record<string, unknown>;
-    return jsonResponse(200, data);
+      ],
+    });
   }
 
   private async executePushFetch(payload: Record<string, unknown>): Promise<Response> {
