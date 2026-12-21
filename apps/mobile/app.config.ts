@@ -42,7 +42,9 @@ const config: ExpoConfig = {
       },
     ],
     'expo-secure-store',
-    'expo-sqlite',
+    // sqlite-vec's prebuilt vec.so is 4 KB-aligned and unused by Arsh; keep it
+    // out of the AAB so every packaged .so passes the 16 KB ELF gate (Test AN).
+    ['expo-sqlite', { withSQLiteVecExtension: false }],
     'expo-audio',
     ['expo-camera', { cameraPermission: BRAND.copy.cameraPermission }],
   ],

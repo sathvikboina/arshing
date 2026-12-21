@@ -14,14 +14,27 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/mobile/package-lock.json
+      # Pin JDK 17 explicitly: Gradle 9.x/AGP used by Expo SDK 58 requires
+      # 17+; the runner's default Java 27 is not a supported Gradle toolchain.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+      - name: Verify pinned JDK
+        run: |
+          java -version
+          echo "JAVA_HOME=$JAVA_HOME"
       - name: Install dependencies
         run: npm ci
       - name: Expo Prebuild (bare Android)
         run: npx expo prebuild --platform android --clean
+      - name: Verify sqlite-vec is disabled (4 KB vec.so must not ship)
+        run: |
+          grep -q '^expo.sqlite.withSQLiteVecExtension=false$' android/gradle.properties || {
+            echo "Expected expo.sqlite.withSQLiteVecExtension=false in android/gradle.properties"
+            cat android/gradle.properties
+            exit 1
+          }
       - name: Build release AAB & APK
         working-directory: apps/mobile/android
         run: |
@@ -67,6 +80,13 @@ jobs:
               echo "OK (16KB): $so"
             fi
           done < <(find /tmp/aab_check -name '*.so' -print0)
+
+          if find /tmp/aab_check -iname '*vec*.so' | grep -q .; then
+            echo "NOTE: sqlite-vec library present in AAB (must still pass 16 KB check above):"
+            find /tmp/aab_check -iname '*vec*.so'
+          else
+            echo "OK: sqlite-vec vec.so is not packaged in the AAB."
+          fi
 
           echo "Checked $SO_COUNT native libraries."
           test "$SO_COUNT" -gt 0 || { echo "No .so files found"; exit 1; }
