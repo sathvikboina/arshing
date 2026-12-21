@@ -1,0 +1,17 @@
+{
+  "name": "arsh-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Project Arsh (internal codename) — V1 two-phone private voice keepsake jar. Branding-agnostic monorepo.",
+  "scripts": {
+    "test:worker": "npm --prefix apps/worker test",
+    "test:mobile": "npm --prefix apps/mobile test",
+    "test": "npm run test:worker && npm run test:mobile",
+    "typecheck:worker": "npm --prefix apps/worker run typecheck",
+    "typecheck:mobile": "npm --prefix apps/mobile run typecheck",
+    "typecheck": "npm run typecheck:worker && npm run typecheck:mobile",
+    "worker:dev": "npm --prefix apps/worker run dev",
+    "worker:deploy": "npm --prefix apps/worker run deploy",
+    "mobile:prebuild": "npm --prefix apps/mobile run prebuild"
+  }
+}

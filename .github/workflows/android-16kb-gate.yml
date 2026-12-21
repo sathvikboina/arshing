@@ -1,0 +1,73 @@
+name: Android 16KB Alignment Gate (Test AN)
+on: [push, pull_request]
+
+jobs:
+  build-and-verify-16kb:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install dependencies
+        run: npm ci
+      - name: Expo Prebuild (bare Android)
+        run: npx expo prebuild --platform android --clean
+      - name: Build release AAB & APK
+        working-directory: apps/mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease assembleRelease --no-daemon
+      - name: Verify zipalign & 16 KB ELF LOAD alignment on every .so
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS=$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)
+          READELF=$(find "${ANDROID_HOME}/ndk" -name llvm-readelf 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$READELF" ]; then READELF=$(command -v readelf); fi
+          test -n "$READELF" || { echo "readelf not found"; exit 1; }
+
+          APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$APK" ]; then
+            APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          fi
+          "${BUILD_TOOLS}/zipalign" -c -P 16 -v 4 "$APK"
+
+          AAB=$(find android/app/build/outputs/bundle/release -name '*.aab' | head -n 1)
+          rm -rf /tmp/aab_check && mkdir -p /tmp/aab_check
+          unzip -q "$AAB" -d /tmp/aab_check
+
+          FAIL=0
+          SO_COUNT=0
+          while IFS= read -r -d '' so; do
+            SO_COUNT=$((SO_COUNT + 1))
+            # Portable hex compare (mawk has no strtonum): every PT_LOAD p_align
+            # must be >= 0x4000 (16384). Strip 0x/leading zeroes, then compare.
+            BAD=$("$READELF" -lW "$so" | awk '
+              /LOAD/ {
+                align = $NF
+                sub(/^0x/, "", align)
+                sub(/^0+/, "", align)
+                if (length(align) < 4 || (length(align) == 4 && align < "4000")) print "0x" align
+              }
+            ')
+            if [ -n "$BAD" ]; then
+              echo "FAIL (4KB/sub-16KB LOAD): $so -> $BAD"
+              FAIL=1
+            else
+              echo "OK (16KB): $so"
+            fi
+          done < <(find /tmp/aab_check -name '*.so' -print0)
+
+          echo "Checked $SO_COUNT native libraries."
+          test "$SO_COUNT" -gt 0 || { echo "No .so files found"; exit 1; }
+          exit "$FAIL"

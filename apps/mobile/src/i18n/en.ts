@@ -1,0 +1,21 @@
+export const STRINGS = {
+  pairTitle: 'Pair Two Phones',
+  createRoom: 'Create Private Jar',
+  scanQr: 'Scan Partner QR',
+  soloDemo: 'Try Solo Demo Mode (Offline)',
+  safetyTitle: 'Confirm 6-Digit Safety Code',
+  safetyInstruction:
+    'Read this code aloud in person or on a trusted call. Do not confirm over the QR invite link.',
+  codesMatch: 'Codes Match',
+  codesMismatch: "Codes Don't Match",
+  inviteExpired: 'This invite expired. Regenerate a new QR code.',
+  awaitingPartner: 'Waiting for your partner to scan…',
+  regenerateInvite: 'Regenerate Invite',
+  cancel: 'Cancel',
+  cancelAndStartFresh: 'Cancel & Start Fresh',
+  waitingForPartnerConfirm: 'Waiting for your partner to confirm the code…',
+  verified: 'Verified. Your jars are linked.',
+  mismatch: 'Codes did not match. Pairing has been revoked.',
+  invalidQr: 'That QR code is not a valid pairing invite.',
+  networkRetry: 'Network unavailable. Retrying with the same request…',
+} as const;

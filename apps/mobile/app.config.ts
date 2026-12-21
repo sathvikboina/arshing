@@ -1,0 +1,55 @@
+import type { ExpoConfig } from 'expo/config';
+import { BRAND } from './src/branding/brand.config.ts';
+
+// Branding is consumed exclusively from src/branding/brand.config.ts so a
+// rename never touches SQLite, Keystore keys, arsh:// links or .arshbak files.
+const config: ExpoConfig = {
+  name: BRAND.displayName,
+  slug: BRAND.slug,
+  version: '0.1.0',
+  orientation: 'portrait',
+  userInterfaceStyle: 'dark',
+  scheme: ['arsh'], // Permanent legacy deep-link scheme
+  icon: BRAND.iconPath,
+  android: {
+    // TODO(owner): freeze the permanent developer-owned applicationId before
+    // the first Play Store upload. Never derive it from the provisional name.
+    package: 'com.sathvik.voicejar',
+    allowBackup: false, // Blocks Google Drive auto-backup
+    adaptiveIcon: {
+      backgroundColor: BRAND.adaptiveIcon.backgroundColor,
+      foregroundImage: BRAND.adaptiveIcon.foregroundImage,
+      backgroundImage: BRAND.adaptiveIcon.backgroundImage,
+      monochromeImage: BRAND.adaptiveIcon.monochromeImage,
+    },
+    permissions: ['RECORD_AUDIO', 'CAMERA', 'INTERNET'],
+    intentFilters: [
+      {
+        action: 'VIEW',
+        data: [{ scheme: 'arsh', host: 'pair' }],
+        category: ['BROWSABLE', 'DEFAULT'],
+      },
+    ],
+  },
+  plugins: [
+    [
+      'expo-splash-screen',
+      {
+        image: BRAND.splashPath,
+        imageWidth: 200,
+        resizeMode: 'contain',
+        backgroundColor: BRAND.splashBg,
+      },
+    ],
+    'expo-secure-store',
+    'expo-sqlite',
+    'expo-audio',
+    ['expo-camera', { cameraPermission: BRAND.copy.cameraPermission }],
+  ],
+  extra: {
+    privacyPolicyUrl: BRAND.privacyPolicyUrl,
+    supportEmail: BRAND.supportEmail,
+  },
+};
+
+export default config;

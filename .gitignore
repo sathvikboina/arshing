@@ -1,0 +1,18 @@
+node_modules/
+.expo/
+dist/
+build/
+*.log
+.DS_Store
+
+# Generated native projects (regenerate with `npx expo prebuild --platform android --clean`)
+apps/mobile/android/
+apps/mobile/ios/
+
+# Wrangler local state / secrets
+apps/worker/.wrangler/
+apps/worker/.dev.vars
+apps/worker/.env
+
+# Expo
+apps/mobile/.expo/

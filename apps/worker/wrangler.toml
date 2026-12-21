@@ -1,0 +1,28 @@
+name = "arsh-control-plane-staging"
+main = "src/index.ts"
+compatibility_date = "2026-02-24"
+
+[durable_objects]
+bindings = [
+  { name = "ROOM_DO", class_name = "ArshRoomDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ArshRoomDO"]
+
+# Approximate edge IP rate limiters (per-PoP, NOT globally exact).
+[[ratelimits]]
+name = "REGISTER_LIMITER"
+namespace_id = "1001"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "CLAIM_LIMITER"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }
+
+[vars]
+PUSH_TITLE = "Update"
+PUSH_BODY_CLIP_WAITING = "A new moment is waiting"
+PUSH_BODY_PARTNER_HERE = "Your partner is here"

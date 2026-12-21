@@ -1,0 +1,46 @@
+{
+  "name": "arsh-mobile",
+  "version": "1.0.0",
+  "main": "index.ts",
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.1",
+    "expo": "~58.1.4",
+    "expo-audio": "~58.0.12",
+    "expo-camera": "~58.0.15",
+    "expo-crypto": "~58.0.9",
+    "expo-file-system": "~58.0.18",
+    "expo-haptics": "~58.0.8",
+    "expo-keep-awake": "~58.0.4",
+    "expo-linking": "~58.0.17",
+    "expo-notifications": "~58.1.12",
+    "expo-secure-store": "~58.0.4",
+    "expo-splash-screen": "~58.0.15",
+    "expo-sqlite": "~58.0.19",
+    "expo-status-bar": "~58.0.6",
+    "fflate": "0.8.4",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-get-random-values": "^2.1.0",
+    "react-native-qrcode-svg": "6.3.59",
+    "react-native-quick-crypto": "1.1.11",
+    "react-native-svg": "15.16.0",
+    "react-native-webrtc": "155.0.2"
+  },
+  "devDependencies": {
+    "@types/jest": "30.0.0",
+    "@types/react": "~19.3.0",
+    "jest": "30.5.2",
+    "ts-jest": "29.4.15",
+    "typescript": "~6.0.3"
+  },
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "web": "expo start --web",
+    "test": "jest",
+    "typecheck": "tsc --noEmit",
+    "prebuild": "expo prebuild --platform android --clean"
+  },
+  "private": true
+}
