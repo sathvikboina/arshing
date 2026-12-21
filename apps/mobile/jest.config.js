@@ -7,6 +7,8 @@ module.exports = {
     '^react-native-quick-crypto$': '<rootDir>/__mocks__/quick-crypto-node.ts',
     '^expo-sqlite$': '<rootDir>/__mocks__/expo-sqlite.ts',
     '^expo-file-system$': '<rootDir>/__mocks__/expo-file-system.ts',
+    '^expo-secure-store$': '<rootDir>/__mocks__/expo-secure-store.ts',
+    '^expo-audio$': '<rootDir>/__mocks__/expo-audio.ts',
   },
   transform: {
     '^.+\\.tsx?$': [

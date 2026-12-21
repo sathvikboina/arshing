@@ -21,8 +21,12 @@ type Tab = 'home' | 'vault' | 'settings';
 export default function App() {
   const [boot, setBoot] = useState<'loading' | 'pairing' | 'main'>('loading');
   const [tab, setTab] = useState<Tab>('home');
+  const [relink, setRelink] = useState<{ pairingLink: string; inviteExpiresAt: number } | null>(
+    null
+  );
 
   const enterMain = useCallback(() => {
+    setRelink(null);
     setBoot('loading');
     runtime
       .enterApp()
@@ -48,14 +52,24 @@ export default function App() {
         </View>
       )}
 
-      {boot === 'pairing' && <PairingScreen onEnterApp={enterMain} />}
+      {boot === 'pairing' && <PairingScreen onEnterApp={enterMain} initialRelink={relink} />}
 
       {boot === 'main' && (
         <View style={styles.main}>
           <View style={styles.content}>
             {tab === 'home' && <HomeScreen />}
             {tab === 'vault' && <VaultScreen />}
-            {tab === 'settings' && <SettingsScreen />}
+            {tab === 'settings' && (
+              <SettingsScreen
+                onRelinkRequested={(payload) => {
+                  setRelink({
+                    pairingLink: payload.qrPayload,
+                    inviteExpiresAt: payload.inviteExpiresAt,
+                  });
+                  setBoot('pairing');
+                }}
+              />
+            )}
           </View>
           <View style={styles.nav}>
             {(

@@ -46,7 +46,7 @@ import {
   deriveSafetyCodeKey,
   deriveSignalingKey,
 } from '../utils/crypto';
-import { parsePairingLink } from '../utils/pairingLink';
+import { buildPairingLink, parsePairingLink } from '../utils/pairingLink';
 
 type Phase = 'choose' | 'awaiting' | 'scanning' | 'safety' | 'verified' | 'mismatch' | 'demo';
 
@@ -73,8 +73,10 @@ function formatCountdown(ms: number): string {
 
 export default function PairingScreen({
   onEnterApp,
+  initialRelink,
 }: {
   onEnterApp?: () => void;
+  initialRelink?: { pairingLink: string; inviteExpiresAt: number } | null;
 } = {}) {
   const [phase, setPhase] = useState<Phase>('choose');
   const [myName, setMyName] = useState('Me');
@@ -227,6 +229,14 @@ export default function PairingScreen({
   useEffect(() => {
     (async () => {
       try {
+        if (initialRelink) {
+          setAwaiting({
+            pairingLink: initialRelink.pairingLink,
+            inviteExpiresAt: initialRelink.inviteExpiresAt,
+          });
+          setPhase('awaiting');
+          return;
+        }
         const profile = await getCoupleProfile();
         const roomId = await Keystore.getRoomId();
         if (!profile || !roomId) return;
@@ -249,12 +259,33 @@ export default function PairingScreen({
           setPhase('awaiting');
           return;
         }
+        // Relinked creator awaiting the partner's scan: rebuild QR from active invite.
+        if (!profile.partner_device_id) {
+          const [sharedSecret, invite] = await Promise.all([
+            Keystore.getSharedSecret(),
+            Keystore.getActiveInvite(),
+          ]);
+          if (sharedSecret && invite) {
+            setAwaiting({
+              pairingLink: buildPairingLink({
+                roomId,
+                sharedSecret,
+                invite,
+                inviterName: profile.my_name || myNameRef.current,
+                pairingVersion: profile.pairing_version,
+              }),
+              inviteExpiresAt: Date.now() + 15 * 60_000,
+            });
+            setPhase('awaiting');
+            return;
+          }
+        }
         await enterSafetyPhase(roomId);
       } catch {
         // Fall through to the choose screen; user can retry.
       }
     })();
-  }, [enterSafetyPhase]);
+  }, [enterSafetyPhase, initialRelink]);
 
   // ---------- deep links ----------
 

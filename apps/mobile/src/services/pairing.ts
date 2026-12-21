@@ -319,8 +319,12 @@ export async function claimFromInvite(rawLink: string, myName: string): Promise<
 // ---------- Solo Demo Mode ----------
 
 /** 100% local, zero Keystore room tokens, zero Worker/Supabase calls (Test AM). */
-export async function enterSoloDemoMode(myName = 'Me'): Promise<void> {
-  await upsertCoupleProfile({
+export async function enterSoloDemoMode(
+  myName = 'Me',
+  dbOverride?: { upsertCoupleProfile: typeof upsertCoupleProfile }
+): Promise<void> {
+  const db = dbOverride ?? { upsertCoupleProfile };
+  await db.upsertCoupleProfile({
     myName,
     partnerName: 'Solo Demo',
     partnerDeviceId: null,

@@ -18,7 +18,9 @@ export interface LifecycleDeps {
   manifest: ManifestSyncService;
   closeTransport: () => void;
   releaseWakeLock: () => void;
-  runRestoreJournalRecoveryHook: () => Promise<void>; // Phase 3 .arshbak §10.2 stub
+  runRestoreJournalRecoveryHook: () => Promise<void>; // Phase 3 .arshbak §10.2 recovery
+  /** Phase 3 §11: resumes a persisted relink saga on cold start (optional for older tests). */
+  resumePendingRelinkSaga?: () => Promise<void>;
   getAllClipIdsAndPresentState: () => Promise<Array<{ id: string; audio_state: string }>>;
   isTombstoned: (id: string) => Promise<boolean>;
   markClipAudioMissing: (id: string) => Promise<void>;
@@ -98,7 +100,7 @@ export async function handleAppBackgrounded(deps: LifecycleDeps): Promise<void> 
 export async function runColdStartRecovery(deps: LifecycleDeps): Promise<void> {
   const now = deps.now ? deps.now() : Date.now();
 
-  // Step 1: Journal-first restore recovery (no-op stub until Phase 3 .arshbak).
+  // Step 1: Journal-first restore recovery (Phase 3 §10.2 7-case matrix).
   await deps.runRestoreJournalRecoveryHook();
 
   // Step 2: Unconditional wipe of arsh/tmp/transfers/.
@@ -144,6 +146,9 @@ export async function runColdStartRecovery(deps: LifecycleDeps): Promise<void> {
 
   // Step 4: Prune seen_nonces & resume pending pairing/relink sagas.
   await deps.pruneSeenNoncesAndResumeSagas();
+  if (deps.resumePendingRelinkSaga) {
+    await deps.resumePendingRelinkSaga();
+  }
 
   // Step 5: Reset any stuck 'sending' rows from a force-kill back to 'queued'.
   await deps.resetSendingToQueued();

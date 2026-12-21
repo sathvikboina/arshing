@@ -3,6 +3,7 @@
 // four screens through a tiny observable snapshot.
 import { AppState, type AppStateStatus } from 'react-native';
 import { ICE_SERVERS_FALLBACK } from '../config';
+import { createArshbak } from '../backup/arshbak';
 import { Keystore } from '../storage/keystore';
 import {
   applyPartnerSafetyConfirm,
@@ -29,6 +30,8 @@ import {
 import { deriveSafetyCodeKey, deriveSignalingKey } from '../utils/crypto';
 import { encodeBinaryAudioFrame, isSafeUuidV4 } from '../utils/protocol';
 import { finalizeRecordedClip } from './audio';
+import { recoverRestoreJournal, restoreFromArshbak } from './restore';
+import { startOrResumeRelink, type RelinkResult } from './relink';
 import {
   handleAppBackgrounded,
   relinkQuarantinedMatches,
@@ -144,12 +147,23 @@ export class ArshRuntime {
       manifest,
       closeTransport: () => this.closeTransportOnly(),
       releaseWakeLock: () => undefined,
-      runRestoreJournalRecoveryHook: async () => undefined,
+      runRestoreJournalRecoveryHook: async () => {
+        await recoverRestoreJournal(this.fs, db);
+      },
       getAllClipIdsAndPresentState: () => db.getAllClipIdsAndPresentState(),
       isTombstoned: (id) => db.isTombstoned(id),
       markClipAudioMissing: (id) => db.markClipAudioMissing(id),
       pruneSeenNoncesAndResumeSagas: async () => {
         await db.pruneSeenNonces(Date.now() - 10 * 60_000);
+      },
+      resumePendingRelinkSaga: async () => {
+        const pending = await Keystore.getPendingRelink();
+        if (!pending) return;
+        try {
+          await startOrResumeRelink({ db });
+        } catch {
+          // Keep pending saga persisted; next cold start or Settings retries.
+        }
       },
       resetSendingToQueued: () => db.resetSendingToQueued(),
     };
@@ -502,6 +516,67 @@ export class ArshRuntime {
   async sendImHere(): Promise<boolean> {
     if (!this.initialized || this.state.demoMode) return false;
     return sendPushNudge('partner_here');
+  }
+
+  // -------------------- Phase 3 Settings actions --------------------
+
+  async exportBackup(password: string): Promise<{ fileName: string; bytes: Uint8Array }> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    const profile = await this.db.getCoupleProfile();
+    const payload = await this.db.exportBackupPayload(
+      profile?.my_name ?? this.state.myName,
+      profile?.partner_name ?? this.state.partnerName,
+      profile?.pairing_version ?? 1,
+      this.fs
+    );
+    const bytes = createArshbak(payload, password);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    return { fileName: `arsh-backup-${stamp}.arshbak`, bytes };
+  }
+
+  async restoreBackup(
+    bytes: Uint8Array,
+    password: string
+  ): Promise<{ restoredClips: number; tombstones: number }> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    const { payload } = await restoreFromArshbak(this.fs, this.db, bytes, password);
+    this.bumpClips();
+    this.scheduleManifestSync();
+    return { restoredClips: payload.clips.length, tombstones: payload.tombstones.length };
+  }
+
+  async reclaimOldClips(days = 90): Promise<number> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+    const count = await this.db.reclaimClipsOlderThan(cutoff, this.fs);
+    if (count > 0) {
+      this.bumpClips();
+      this.scheduleManifestSync();
+    }
+    return count;
+  }
+
+  async clearLocalJar(): Promise<void> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    await this.db.clearLocalJar(this.fs);
+    this.bumpClips();
+    this.scheduleManifestSync();
+  }
+
+  async relink(): Promise<RelinkResult> {
+    if (!this.initialized) await this.initialize();
+    this.teardownTransport();
+    const result = await startOrResumeRelink({ db: this.db });
+    const profile = await this.db.getCoupleProfile();
+    this.emit({
+      verified: profile?.pairing_verification_state === 'verified',
+      partnerName: profile?.partner_name ?? this.state.partnerName,
+      manifestGen: profile?.manifest_gen ?? this.state.manifestGen,
+      channelState: 'closed',
+      partnerOnline: false,
+      syncAllowed: false,
+    });
+    return result;
   }
 
   dismissStorageAlert(): void {

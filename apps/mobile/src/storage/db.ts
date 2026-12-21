@@ -13,8 +13,9 @@ import type {
   PairingVerificationState,
   SharedClipMetadata,
 } from '../types/models';
-import { MAX_SEND_ATTEMPTS, RETRY_BACKOFF_MS } from '../types/models';
-import { ensureDir, DIR_NAMES } from './fs';
+import { MAX_AUDIO_FILE_BYTES, MAX_SEND_ATTEMPTS, RETRY_BACKOFF_MS } from '../types/models';
+import type { BackupClip, BackupPayload } from '../backup/arshbak';
+import { ensureDir, DIR_NAMES, type FileStore } from './fs';
 
 export const SCHEMA_VERSION = 1;
 
@@ -143,6 +144,8 @@ export interface ArshDbApi {
   bumpTombstoneGen(): Promise<number>;
   getVerificationState(): Promise<PairingVerificationState>;
   getTombstoneCount(): Promise<number>;
+  /** Phase 3 Relink: bumps pairing_version + resets verification, keeps clips/vault intact. */
+  commitRelinkProfile(newPairingVersion: number): Promise<void>;
 
   // seen_nonces
   isNonceSeen(nonce: string): Promise<boolean>;
@@ -181,6 +184,29 @@ export interface ArshDbApi {
     entries: SharedClipMetadata[],
     relinkedIds?: string[]
   ): Promise<{ wantMissingIds: string[]; wantRepairIds: string[]; relinkedIds: string[] }>;
+
+  // Phase 3 backup / restore / reclaim / clear
+  getExistingVaultClipIds(): Promise<string[]>;
+  commitRestoredMetadata(
+    clips: BackupPayload['clips'],
+    tombstones: BackupPayload['tombstones'],
+    fs: FileStore
+  ): Promise<void>;
+  reclaimClipsOlderThan(cutoffMs: number, fs: FileStore): Promise<number>;
+  reclaimOldClips(cutoffMs: number, fs: FileStore): Promise<number>;
+  clearLocalJar(fs: FileStore): Promise<void>;
+  exportBackupPayload(
+    myName: string,
+    partnerName: string,
+    pairingVersion: number,
+    fs: FileStore
+  ): Promise<BackupPayload>;
+  readBackupPayload(
+    myName: string,
+    partnerName: string,
+    pairingVersion: number,
+    fs: FileStore
+  ): Promise<BackupPayload>;
 
   // maintenance
   runDbColdStartCleanup(now?: number): Promise<void>;
@@ -294,6 +320,18 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
     async getTombstoneCount() {
       const row = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM deleted_clip_ids');
       return row?.n ?? 0;
+    },
+
+    async commitRelinkProfile(newPairingVersion) {
+      await db.runAsync(
+        `UPDATE couple_profile
+         SET pairing_version = ?,
+             pairing_verification_state = 'unverified',
+             partner_safety_confirmed = 0,
+             partner_device_id = NULL
+         WHERE id = 1`,
+        newPairingVersion
+      );
     },
 
     // ---------- seen_nonces ----------
@@ -685,6 +723,151 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
       return { wantMissingIds, wantRepairIds, relinkedIds: [...relinkedSet] };
     },
 
+    // ---------- Phase 3 backup / restore / reclaim / clear ----------
+    async getExistingVaultClipIds() {
+      const rows = await db.getAllAsync<{ id: string }>(
+        "SELECT id FROM clips WHERE audio_state = 'present' ORDER BY id ASC"
+      );
+      return rows.map((r) => r.id);
+    },
+
+    async commitRestoredMetadata(clips, tombstones, fs) {
+      // Precompute actual vault presence before opening the single SQLite tx.
+      const vaultPresent = new Set<string>();
+      for (const c of clips) {
+        if (c.audio_state !== 'present') continue;
+        const id = String(c.id).toLowerCase();
+        try {
+          if (await fs.exists('vault', `${id}.m4a`)) vaultPresent.add(id);
+        } catch {
+          // Treat unreadable/missing as missing audio.
+        }
+      }
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        const tombstoneIds = new Set<string>();
+        for (const t of tombstones) {
+          const id = String(t.id).toLowerCase();
+          tombstoneIds.add(id);
+          await txn.runAsync(
+            'INSERT OR IGNORE INTO deleted_clip_ids (id, deleted_at) VALUES (?, ?)',
+            id,
+            t.deleted_at
+          );
+        }
+        const filtered = clips.filter((c) => !tombstoneIds.has(String(c.id).toLowerCase()));
+        await insertOrIgnoreClips(txn, filtered, vaultPresent);
+        await txn.runAsync(
+          'UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1'
+        );
+      });
+    },
+
+    async reclaimClipsOlderThan(cutoffMs, fs) {
+      const rows = await db.getAllAsync<{ id: string }>(
+        "SELECT id FROM clips WHERE audio_state = 'present' AND created_at < ? ORDER BY created_at ASC, id ASC",
+        cutoffMs
+      );
+      const reclaimedIds: string[] = [];
+      for (const r of rows) {
+        try {
+          await fs.deleteIfExists('vault', `${r.id}.m4a`);
+          reclaimedIds.push(r.id);
+        } catch {
+          // Keep row present if its file could not be removed.
+        }
+      }
+      if (reclaimedIds.length === 0) return 0;
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        for (const id of reclaimedIds) {
+          await txn.runAsync(
+            "UPDATE clips SET audio_state = 'reclaimed', local_uri = NULL WHERE id = ? AND audio_state = 'present'",
+            id
+          );
+        }
+        await txn.runAsync(
+          'UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1'
+        );
+      });
+      return reclaimedIds.length;
+    },
+
+    async reclaimOldClips(cutoffMs, fs) {
+      return this.reclaimClipsOlderThan(cutoffMs, fs);
+    },
+
+    async clearLocalJar(fs) {
+      await fs.clearDir('vault');
+      await fs.clearDir('tmp/transfers');
+      await fs.clearDir('quarantine');
+      await fs.clearDir('restore_staging');
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        await txn.runAsync('DELETE FROM clips');
+        await txn.runAsync('DELETE FROM deleted_clip_ids');
+        await txn.runAsync(
+          'UPDATE couple_profile SET manifest_gen = manifest_gen + 1, tombstone_gen = 0 WHERE id = 1'
+        );
+      });
+    },
+
+    async exportBackupPayload(myName, partnerName, pairingVersion, fs) {
+      const rows = await db.getAllAsync<ClipRow>(
+        'SELECT * FROM clips ORDER BY created_at ASC, id ASC'
+      );
+      const clips: BackupClip[] = [];
+      const audioFiles = new Map<string, Uint8Array>();
+      for (const row of rows) {
+        let audioState: BackupClip['audio_state'] = row.audio_state;
+        if (row.audio_state === 'present') {
+          try {
+            const bytes = await fs.readBytes('vault', `${row.id}.m4a`);
+            if (bytes.byteLength >= 1 && bytes.byteLength <= MAX_AUDIO_FILE_BYTES) {
+              audioFiles.set(row.id, bytes);
+              audioState = 'present';
+            } else {
+              audioState = 'missing';
+            }
+          } catch {
+            audioState = 'missing';
+          }
+        }
+        clips.push({
+          id: row.id,
+          direction: row.direction,
+          audio_state: audioState,
+          file_size_bytes: row.file_size_bytes,
+          duration_ms: row.duration_ms,
+          checksum_sha256: row.checksum_sha256,
+          context_tag: row.context_tag,
+          memory_note: row.memory_note,
+          created_at: row.created_at,
+          delivered_at: row.delivered_at,
+          received_at: row.received_at,
+          is_favorite: row.is_favorite,
+          played_count: row.played_count,
+          last_played_at: row.last_played_at,
+        });
+      }
+      const tombstones = await db.getAllAsync<{ id: string; deleted_at: number }>(
+        'SELECT id, deleted_at FROM deleted_clip_ids ORDER BY deleted_at ASC, id ASC'
+      );
+      return {
+        manifest: {
+          version: 1,
+          exportedAt: Date.now(),
+          myName,
+          partnerName,
+          pairingVersion,
+        },
+        clips,
+        tombstones,
+        audioFiles,
+      };
+    },
+
+    async readBackupPayload(myName, partnerName, pairingVersion, fs) {
+      return this.exportBackupPayload(myName, partnerName, pairingVersion, fs);
+    },
+
     // ---------- maintenance ----------
     async runDbColdStartCleanup(now = Date.now()) {
       const nonceCutoff = now - 10 * 60_000;
@@ -711,6 +894,53 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
   };
 
   return api;
+}
+
+/**
+ * Idempotent metadata insert used by journal-first restore. The caller owns the
+ * surrounding SQLite transaction; vault file existence was checked before it.
+ */
+export async function insertOrIgnoreClips(
+  txn: Pick<SQLite.SQLiteDatabase, 'runAsync'>,
+  clips: BackupPayload['clips'],
+  vaultPresentIds: Set<string>
+): Promise<void> {
+  for (const c of clips) {
+    const id = String(c.id).toLowerCase();
+    const audioState: BackupClip['audio_state'] =
+      c.audio_state === 'reclaimed'
+        ? 'reclaimed'
+        : c.audio_state === 'present' && vaultPresentIds.has(id)
+          ? 'present'
+          : 'missing';
+    const localUri = audioState === 'present' ? `arsh/vault/${id}.m4a` : null;
+    const transferState =
+      c.direction === 'received' ? 'received' : c.delivered_at !== null ? 'delivered' : 'queued';
+    await txn.runAsync(
+      `INSERT OR IGNORE INTO clips (
+         id, direction, audio_state, local_uri, file_size_bytes, duration_ms,
+         checksum_sha256, context_tag, memory_note, transfer_state,
+         attempt_count, next_retry_at, last_error, created_at,
+         delivered_at, received_at, is_favorite, played_count, last_played_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+      id,
+      c.direction,
+      audioState,
+      localUri,
+      c.file_size_bytes,
+      c.duration_ms,
+      c.checksum_sha256,
+      c.context_tag,
+      c.memory_note,
+      transferState,
+      c.created_at,
+      c.delivered_at,
+      c.received_at,
+      c.is_favorite ? 1 : 0,
+      c.played_count,
+      c.last_played_at
+    );
+  }
 }
 
 // ============================================================================
