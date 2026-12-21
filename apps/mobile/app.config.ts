@@ -12,8 +12,8 @@ const config: ExpoConfig = {
   scheme: ['arsh'], // Permanent legacy deep-link scheme
   icon: BRAND.iconPath,
   android: {
-    // TODO(owner): freeze the permanent developer-owned applicationId before
-    // the first Play Store upload. Never derive it from the provisional name.
+    // Frozen permanent developer-owned applicationId for Play uploads.
+    // Never derive it from displayName/branding (brand renames must be safe).
     package: 'com.sathvik.voicejar',
     allowBackup: false, // Blocks Google Drive auto-backup
     adaptiveIcon: {
