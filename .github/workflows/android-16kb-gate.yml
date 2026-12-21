@@ -1,5 +1,8 @@
 name: Android 16KB Alignment Gate (Test AN)
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 
 jobs:
   build-and-verify-16kb:
@@ -96,3 +99,12 @@ jobs:
           echo "Checked $SO_COUNT native libraries."
           test "$SO_COUNT" -gt 0 || { echo "No .so files found"; exit 1; }
           exit "$FAIL"
+      - name: Upload release APK and AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: arsh-release-${{ github.sha }}
+          path: |
+            apps/mobile/android/app/build/outputs/apk/release/*.apk
+            apps/mobile/android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 14
