@@ -32,6 +32,8 @@ const config: ExpoConfig = {
     ],
   },
   plugins: [
+    // Release ships arm64-v8a only; see plugins/withArm64Only.js.
+    './plugins/withArm64Only',
     [
       'expo-splash-screen',
       {

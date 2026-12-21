@@ -28,8 +28,13 @@ jobs:
         run: npm ci
       - name: Expo Prebuild (bare Android)
         run: npx expo prebuild --platform android --clean
-      - name: Verify sqlite-vec is disabled (4 KB vec.so must not ship)
+      - name: Verify release ABI and sqlite-vec guards
         run: |
+          grep -q '^reactNativeArchitectures=arm64-v8a$' android/gradle.properties || {
+            echo "Expected arm64-v8a-only release ABIs in android/gradle.properties"
+            cat android/gradle.properties
+            exit 1
+          }
           grep -q '^expo.sqlite.withSQLiteVecExtension=false$' android/gradle.properties || {
             echo "Expected expo.sqlite.withSQLiteVecExtension=false in android/gradle.properties"
             cat android/gradle.properties
