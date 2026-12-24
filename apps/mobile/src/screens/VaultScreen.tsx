@@ -41,6 +41,7 @@ import {
 } from '../types/models';
 import { SurfaceCard } from '../components/SurfaceCard';
 import { StatusBadge, type ClipStatus } from '../components/StatusBadge';
+import MediaVaultPanel from './MediaVaultPanel';
 import { useTheme } from '../theme/ThemeProvider';
 import type { Palette } from '../theme/tokens';
 
@@ -120,6 +121,7 @@ export default function VaultScreen({
   onSleepActiveChange?: (active: boolean) => void;
 } = {}) {
   const [snap, setSnap] = useState(() => runtime.getSnapshot());
+  const [section, setSection] = useState<'audio' | 'media'>('audio');
   const [clips, setClips] = useState<ClipRow[]>([]);
   const [tab, setTab] = useState<Tab>('received');
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -286,7 +288,7 @@ export default function VaultScreen({
 
   // Foreground-only Shake-to-Play: plays a weighted-random unlocked favorite.
   useEffect(() => {
-    if (!BRAND.features.keepsakeV11) return;
+    if (!BRAND.features.keepsakeV11 || section === 'media') return;
     let cancelled = false;
     let appState = AppState.currentState;
     let subscription: { remove: () => void } | null = null;
@@ -332,7 +334,7 @@ export default function VaultScreen({
       subscription?.remove();
       appSub.remove();
     };
-  }, [onTrackChange, stopPlayback]);
+  }, [onTrackChange, section, stopPlayback]);
 
   const onToggleFavorite = useCallback(
     async (clip: ClipRow) => {
@@ -564,6 +566,38 @@ export default function VaultScreen({
         <Text style={styles.title}>{STRINGS.navVault}</Text>
       </View>
 
+      {BRAND.features.mediaVault && (
+        <View style={styles.sectionTabs}>
+          {(
+            [
+              ['audio', 'Voice jar'],
+              ['media', 'Photos & videos'],
+            ] as Array<['audio' | 'media', string]>
+          ).map(([key, label]) => (
+            <Pressable
+              key={key}
+              style={[styles.sectionTab, section === key && styles.sectionTabActive]}
+              onPress={() => setSection(key)}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: section === key }}
+            >
+              <Text
+                style={[
+                  styles.sectionTabText,
+                  section === key && styles.sectionTabTextActive,
+                ]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+
+      {section === 'media' && BRAND.features.mediaVault ? (
+        <MediaVaultPanel />
+      ) : (
+        <>
       <View style={styles.tabs}>
         {(
           [
@@ -712,6 +746,8 @@ export default function VaultScreen({
           </Text>
         }
       />
+        </>
+      )}
     </View>
   );
 }
@@ -734,6 +770,20 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       marginTop: 4,
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
+    sectionTabs: {
+      flexDirection: 'row',
+      backgroundColor: colors.surfaceRaised,
+      borderRadius: 12,
+      padding: 4,
+      gap: 4,
+      marginBottom: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    sectionTab: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
+    sectionTabActive: { backgroundColor: colors.accent },
+    sectionTabText: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
+    sectionTabTextActive: { color: colors.onAccent },
     tabs: {
       flexDirection: 'row',
       backgroundColor: colors.surface,
