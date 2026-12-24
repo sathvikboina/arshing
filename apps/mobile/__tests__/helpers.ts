@@ -22,6 +22,7 @@ import {
 import { parseControlFrame } from '../src/utils/protocol';
 import { randomUuidV4, sha256Hex } from '../src/utils/crypto';
 import * as nodeFs from 'node:fs';
+import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
 import * as nodeCrypto from 'node:crypto';
 
@@ -62,7 +63,7 @@ export function makeIsolatedFileStore(initialFreeBytes = Number.MAX_SAFE_INTEGER
   setFreeBytes: (n: number) => void;
   rootDir: string;
 } {
-  const rootDir = nodeFs.mkdtempSync(nodePath.join('/tmp/opencode', 'arsh-iso-'));
+  const rootDir = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'arsh-iso-'));
   let freeBytes = initialFreeBytes;
   const dirNames = ['vault', 'kisses', 'tmp/transfers', 'restore_staging', 'quarantine'] as const;
   const dirPath = (dir: string) => nodePath.join(rootDir, 'arsh', ...dir.split('/'));

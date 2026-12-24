@@ -2,6 +2,7 @@
 // real temporary directory on disk so FileStore writes, moves, digests and
 // listing exercise actual filesystem behavior.
 import * as nodeFs from 'node:fs';
+import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
 import * as nodeCrypto from 'node:crypto';
 
@@ -9,7 +10,7 @@ let rootDir: string | null = null;
 
 function getRoot(): string {
   if (!rootDir) {
-    rootDir = nodeFs.mkdtempSync(nodePath.join('/tmp/opencode', 'arsh-fs-'));
+    rootDir = nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'arsh-fs-'));
   }
   return rootDir;
 }
