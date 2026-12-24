@@ -10,6 +10,8 @@ import {
   getDbApi,
   markSafetyMismatch,
   type ArshDbApi,
+  type CreateMixPresetInput,
+  type MixPresetRow,
 } from '../storage/db';
 import {
   createExpoFileStore,
@@ -24,8 +26,10 @@ import {
   type ManifestEndFrame,
   type ManifestPageFrame,
   type ManifestWantFrame,
+  type MoodTag,
   type ProfileSyncFrame,
   type SyncDataChannel,
+  type TimeOfDayTag,
 } from '../types/models';
 import { deriveSafetyCodeKey, deriveSignalingKey } from '../utils/crypto';
 import { isSafeUuidV4 } from '../utils/protocol';
@@ -486,7 +490,8 @@ export class ArshRuntime {
   async recordClip(
     bytes: Uint8Array,
     durationMs: number,
-    memoryNote: string | null
+    memoryNote: string | null,
+    moodTag?: MoodTag
   ): Promise<ClipRow | null> {
     if (!this.initialized) return null;
     const row = await finalizeRecordedClip(
@@ -498,7 +503,7 @@ export class ArshRuntime {
           ? undefined
           : () => sendPushNudge('clip_waiting'),
       },
-      { bytes, durationMs, memoryNote }
+      { bytes, durationMs, memoryNote, moodTag }
     );
     if (row) {
       this.bumpClips();
@@ -525,6 +530,40 @@ export class ArshRuntime {
     if (!this.initialized) return;
     await this.db.recordPlayed(id, Date.now());
     this.emit({ clipsVersion: this.state.clipsVersion + 1 });
+  }
+
+  async setMoodTag(id: string, moodTag: MoodTag): Promise<void> {
+    if (!this.initialized || !isSafeUuidV4(id)) return;
+    await this.db.setMoodTag(id, moodTag);
+    this.emit({ clipsVersion: this.state.clipsVersion + 1 });
+  }
+
+  async setTimeOfDayTag(id: string, timeOfDayTag: TimeOfDayTag): Promise<void> {
+    if (!this.initialized || !isSafeUuidV4(id)) return;
+    await this.db.setTimeOfDayTag(id, timeOfDayTag);
+    this.bumpClips();
+    this.scheduleManifestSync();
+  }
+
+  async setClipLocked(id: string, locked: boolean): Promise<void> {
+    if (!this.initialized || !isSafeUuidV4(id)) return;
+    await this.db.setClipLocked(id, locked);
+    this.emit({ clipsVersion: this.state.clipsVersion + 1 });
+  }
+
+  async getMixPresets(): Promise<MixPresetRow[]> {
+    if (!this.initialized) return [];
+    return this.db.getMixPresets();
+  }
+
+  async createMixPreset(input: CreateMixPresetInput): Promise<MixPresetRow> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    return this.db.createMixPreset(input);
+  }
+
+  async deleteMixPreset(id: number): Promise<void> {
+    if (!this.initialized) return;
+    await this.db.deleteMixPreset(id);
   }
 
   async retryClip(id: string): Promise<void> {

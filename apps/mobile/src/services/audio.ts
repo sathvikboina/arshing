@@ -14,10 +14,13 @@ import {
   MAX_MEMORY_NOTE_CHARS,
   MIN_DURATION_MS,
   type ClipRow,
+  type MoodTag,
+  type TimeOfDayTag,
 } from '../types/models';
 import type { ArshDbApi } from '../storage/db';
 import type { FileStore } from '../storage/fs';
 import { randomUuidV4, sha256Hex } from '../utils/crypto';
+import { autoTimeOfDayTag } from '../utils/keepsakeMeta';
 import type { TransferEngine } from './transfer';
 
 /** 3–8s soft target; hard UI cap 8,000 ms; wire cap 8,500 ms. */
@@ -55,15 +58,9 @@ export const RECORDING_OPTIONS: RecordingOptions = {
   },
 } as RecordingOptions;
 
-/** Automatic time-of-day context tag (never user-authored). */
-export function contextTagForTime(date: Date): string {
-  const hour = date.getHours();
-  let tag: string;
-  if (hour >= 5 && hour < 12) tag = 'Morning';
-  else if (hour >= 12 && hour < 17) tag = 'Afternoon';
-  else if (hour >= 17 && hour < 21) tag = 'Evening';
-  else tag = 'Night';
-  return tag.slice(0, MAX_CONTEXT_TAG_CHARS);
+/** Automatic time-of-day context tag (never user-authored; Phase 2 labels). */
+export function contextTagForTime(date: Date): TimeOfDayTag {
+  return autoTimeOfDayTag(date.getTime()).slice(0, MAX_CONTEXT_TAG_CHARS) as TimeOfDayTag;
 }
 
 export function sanitizeMemoryNote(note: string | null | undefined): string | null {
@@ -77,6 +74,7 @@ export interface FinalizeRecordingInput {
   bytes: Uint8Array;
   durationMs: number;
   memoryNote?: string | null;
+  moodTag?: MoodTag;
 }
 
 export interface FinalizeRecordingDeps {
@@ -125,6 +123,8 @@ export async function finalizeRecordedClip(
       contextTag,
       memoryNote,
       createdAt: now,
+      moodTag: input.moodTag,
+      timeOfDayTag: contextTag as TimeOfDayTag,
     });
   } catch (err) {
     await deps.fs.deleteIfExists('vault', fileName).catch(() => undefined);
@@ -144,6 +144,12 @@ export async function finalizeRecordedClip(
 export interface PlayableClip {
   id: string;
   uri: string;
+  // Optional keepsake metadata used by weighted Sleep Queue shuffling.
+  is_favorite?: 0 | 1;
+  played_count?: number;
+  last_played_at?: number | null;
+  audio_state?: string;
+  is_clip_locked?: 0 | 1;
 }
 
 const FADE_MS = 300;
@@ -158,6 +164,7 @@ export class PlaybackController {
   private currentId: string | null = null;
   private onTrackChange?: (clipId: string | null) => void;
   private onFinishAll?: () => void;
+  private sleepOnFinish: (() => void) | null = null;
 
   get playingId(): string | null {
     return this.currentId;
@@ -194,6 +201,7 @@ export class PlaybackController {
 
   private releasePlayer(): void {
     this.clearFade();
+    this.sleepOnFinish = null;
     try {
       this.subscription?.remove();
     } catch {
@@ -255,6 +263,51 @@ export class PlaybackController {
     this.onTrackChange = callbacks?.onTrackChange;
     this.onFinishAll = callbacks?.onFinishAll;
     await this.startClip(clips[0]);
+  }
+
+  /**
+   * Sleep Audio Queue track entry: plays one clip and reports completion to
+   * the SleepQueueEngine, which owns gap/timer/volume instead of this class.
+   */
+  async playSleepClip(
+    clip: PlayableClip,
+    callbacks: {
+      onTrackChange?: (id: string | null) => void;
+      onFinish: () => void;
+      initialVolume?: number;
+    }
+  ): Promise<void> {
+    this.releasePlayer();
+    this.queue = [];
+    this.queueIndex = -1;
+    this.onFinishAll = undefined;
+    this.onTrackChange = callbacks.onTrackChange;
+    const player = createAudioPlayer({ uri: clip.uri });
+    this.player = player;
+    this.currentId = clip.id;
+    this.onTrackChange?.(clip.id);
+    player.volume = Math.max(0, Math.min(1, callbacks.initialVolume ?? 1));
+    this.sleepOnFinish = callbacks.onFinish;
+    this.subscription = player.addListener('playbackStatusUpdate', (status) => {
+      if (status.didJustFinish && this.player === player) {
+        const finish = this.sleepOnFinish;
+        this.releasePlayer();
+        this.currentId = null;
+        this.onTrackChange?.(null);
+        finish?.();
+      }
+    });
+    player.play();
+  }
+
+  /** Live volume control used by the sleep timer's 30 s fade-out. */
+  setVolume(volume: number): void {
+    if (!this.player) return;
+    try {
+      this.player.volume = Math.max(0, Math.min(1, volume));
+    } catch {
+      // Player may already be released.
+    }
   }
 
   async stop(): Promise<void> {

@@ -18,6 +18,13 @@ export const BRAND = {
   },
   privacyPolicyUrl: 'https://sathvikboina.github.io/arsh-privacy/',
   supportEmail: 'sathvihelper@gmail.com',
+  // Phase 2 (V1.1) ships behind explicit flags so the V1 dark-green UI remains
+  // the safe default and any feature can be killed from this one file.
+  features: {
+    keepsakeV11: true,
+    sunlitRoseCreamTheme: true,
+    customFonts: true,
+  },
   copy: {
     cameraPermission: 'Camera access is used only to scan your partner pairing QR code.',
   },
