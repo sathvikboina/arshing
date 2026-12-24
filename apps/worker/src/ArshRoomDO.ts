@@ -440,6 +440,7 @@ export class ArshRoomDO extends DurableObject<Env> {
         return { kind: 'err', status: 429, code: 'RATE_LIMITED' };
       }
       const inviteExpiresAt = now + INVITE_TTL_MS;
+      const abandonAt = now + MS_DAY;
       this.ctx.storage.sql.exec(
         'UPDATE rooms SET invite_hash = ?, invite_expires_at = ?, failed_claims = 0, updated_at = ? WHERE room_id = ?',
         newInviteHash,
@@ -451,6 +452,7 @@ export class ArshRoomDO extends DurableObject<Env> {
         kind: 'ok',
         status: 200,
         body: { state: 'awaiting_partner', pairingVersion: room!.pairing_version, inviteExpiresAt },
+        alarm: { setAt: abandonAt },
       };
     });
   }

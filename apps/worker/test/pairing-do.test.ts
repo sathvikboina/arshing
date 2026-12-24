@@ -621,4 +621,23 @@ describe('Chained alarms', () => {
       expect(await state.storage.getAlarm()).toBeNull();
     });
   });
+
+  it('regenerate-invite extends the abandon_24h alarm', async () => {
+    const { creator } = await setupAwaitingRoom();
+    const stub = roomStub(creator.roomId);
+    const before = await runInDurableObject(stub, async (_inst, state) => {
+      const soon = Date.now() + 60_000;
+      await state.storage.setAlarm(soon);
+      return soon;
+    });
+    const res = await call('POST', '/pair/regenerate-invite', creator, {
+      body: { inviteHash: hex64() },
+    });
+    expect(res.status).toBe(200);
+    await runInDurableObject(stub, async (_inst, state) => {
+      const after = await state.storage.getAlarm();
+      expect(after).not.toBeNull();
+      expect(after!).toBeGreaterThan(before + 23 * 3_600_000);
+    });
+  });
 });
