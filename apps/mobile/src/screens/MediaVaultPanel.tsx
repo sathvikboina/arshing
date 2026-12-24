@@ -21,14 +21,17 @@ import {
   type PickSingleFileResult,
 } from 'expo-file-system';
 import { ParcelError } from '../backup/parcel';
+import { BRAND } from '../branding/brand.config';
+import PhotoInstantSheet from './PhotoInstantSheet';
 import { MAX_MEDIA_FILE_BYTES, MOOD_TAGS, TIME_OF_DAY_TAGS, type MoodTag, type TimeOfDayTag } from '../types/models';
 import type { MediaItemRow } from '../storage/db';
 import { runtime } from '../services/runtime';
-import { MOOD_TAG_META } from '../utils/keepsakeMeta';
+import { MOOD_TAG_META, formatFriendlyTimestamp } from '../utils/keepsakeMeta';
 import { parseMediaFileName } from '../utils/media';
 import { SurfaceCard } from '../components/SurfaceCard';
+import { STRINGS } from '../i18n/en';
 import { useTheme } from '../theme/ThemeProvider';
-import type { Palette } from '../theme/tokens';
+import { radii, type Palette } from '../theme/tokens';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -84,6 +87,22 @@ function mediaFile(fileName: string): File | null {
   return new File(Paths.document, 'arsh', 'kisses', parsed.fileName);
 }
 
+function mediaStatusLabel(item: MediaItemRow): string {
+  if (item.direction === 'received') return 'Received';
+  switch (item.sync_state) {
+    case 'queued':
+      return 'Queued to send';
+    case 'sending':
+      return 'Sending…';
+    case 'delivered':
+      return 'Delivered';
+    case 'failed':
+      return 'Not delivered';
+    default:
+      return 'Added';
+  }
+}
+
 export default function MediaVaultPanel() {
   const [snap, setSnap] = useState(() => runtime.getSnapshot());
   const [items, setItems] = useState<MediaItemRow[]>([]);
@@ -93,8 +112,13 @@ export default function MediaVaultPanel() {
   const [passphrase, setPassphrase] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const photoInstantsEnabled = BRAND.features.photoInstants && BRAND.features.mediaVault;
   const { colors, fonts } = useTheme();
-  const styles = useMemo(() => makeStyles(colors, fonts.heading), [colors, fonts.heading]);
+  const styles = useMemo(
+    () => makeStyles(colors, fonts.heading, fonts.body),
+    [colors, fonts.heading, fonts.body]
+  );
 
   useEffect(() => runtime.subscribe(setSnap), []);
 
@@ -251,19 +275,19 @@ export default function MediaVaultPanel() {
 
   const onDelete = (item: MediaItemRow) => {
     Alert.alert(
-      'Delete this photo/video?',
-      'It will be permanently removed from this phone. Export a parcel first if you want a backup.',
+      STRINGS.deleteMomentTitle,
+      STRINGS.deleteForBothNote,
       [
-        { text: 'Cancel', style: 'cancel' },
+        { text: STRINGS.cancel, style: 'cancel' },
         {
-          text: 'Delete',
+          text: STRINGS.delete,
           style: 'destructive',
           onPress: () => {
             setBusy(true);
             setError(null);
             void runtime
               .deleteMediaItem(item.id)
-              .then(() => setStatus('Media item deleted.'))
+              .then(() => setStatus(STRINGS.momentDeleted))
               .catch(fail)
               .finally(() => setBusy(false));
           },
@@ -291,23 +315,37 @@ export default function MediaVaultPanel() {
   };
 
   return (
+    <>
     <ScrollView contentContainerStyle={styles.content}>
       <SurfaceCard style={styles.card}>
         <View style={styles.summaryHeader}>
-          <View>
-            <Text style={styles.cardTitle}>Local photo &amp; video vault</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardTitle}>Moments</Text>
             <Text style={styles.caption}>
               {items.length} item{items.length === 1 ? '' : 's'} · {formatBytes(totalBytes)} ·
               stored only on this phone
             </Text>
           </View>
-          <Pressable style={styles.button} onPress={() => void onImportFiles()} disabled={busy}>
-            <Text style={styles.buttonText}>Import</Text>
-          </Pressable>
+          <View style={styles.summaryActions}>
+            {photoInstantsEnabled && (
+              <Pressable
+                style={styles.button}
+                onPress={() => setCameraOpen(true)}
+                disabled={busy}
+                accessibilityLabel="Open Moments camera"
+              >
+                <Text style={styles.buttonText}>Moments</Text>
+              </Pressable>
+            )}
+            <Pressable style={styles.button} onPress={() => void onImportFiles()} disabled={busy}>
+              <Text style={styles.buttonText}>Import</Text>
+            </Pressable>
+          </View>
         </View>
         <Text style={styles.caption}>
-          Photos and videos never auto-sync. Move them only with an explicit encrypted .arsh
-          parcel using a password of at least 10 characters.
+          {photoInstantsEnabled
+            ? 'Moments you capture (photos and short videos) travel directly to your partner over the encrypted connection and stay in both vaults. Other photos and videos never auto-sync; move them only with an explicit encrypted .arsh parcel using a password of at least 10 characters.'
+            : 'Photos and videos never auto-sync. Move them only with an explicit encrypted .arsh parcel using a password of at least 10 characters.'}
         </Text>
 
         <TextInput
@@ -343,8 +381,9 @@ export default function MediaVaultPanel() {
 
       {items.length === 0 && (
         <Text style={styles.empty}>
-          No photos or videos yet. Tap Import to add from this phone, or open a sealed .arsh
-          parcel from your partner.
+          {photoInstantsEnabled
+            ? STRINGS.emptyMoments
+            : 'No moments yet — import from this phone or open a sealed .arsh parcel from your partner'}
         </Text>
       )}
 
@@ -372,18 +411,19 @@ export default function MediaVaultPanel() {
             <View style={styles.itemHeader}>
               <View style={styles.itemMeta}>
                 <Text style={styles.itemTitle}>
-                  {item.media_type === 'photo' ? 'Photo' : 'Video'} ·{' '}
-                  {item.direction === 'received' ? 'Received' : 'Added'} ·{' '}
-                  {new Date(item.created_at_ms).toLocaleDateString([], {
-                    month: 'short',
-                    day: 'numeric',
-                  })}
+                  {item.media_type === 'photo' ? 'Photo Moment' : 'Video Moment'}
+                </Text>
+                <Text style={styles.itemWhen}>
+                  {formatFriendlyTimestamp(item.created_at_ms)}
                 </Text>
                 <View style={styles.badgeRow}>
                   <Text style={styles.moodBadge}>
                     {MOOD_TAG_META[item.mood_tag].emoji} {MOOD_TAG_META[item.mood_tag].label}
                   </Text>
                   <Text style={styles.timeBadge}>{item.time_of_day_tag}</Text>
+                  {item.media_type === 'video' && item.is_muted === 1 && (
+                    <Text style={styles.timeBadge}>Muted</Text>
+                  )}
                   {item.is_clip_locked === 1 && (
                     <Text style={styles.lockBadge}>🔒 Locked</Text>
                   )}
@@ -405,6 +445,26 @@ export default function MediaVaultPanel() {
             )}
 
             <View style={styles.actionRow}>
+              {item.direction === 'sent' && item.sync_state === 'failed' && (
+                <Text style={styles.failedText}>{mediaStatusLabel(item)}</Text>
+              )}
+              {item.direction === 'sent' &&
+                item.sync_state === 'failed' && (
+                  <Pressable
+                    style={styles.smallButton}
+                    onPress={() => {
+                      setBusy(true);
+                      setError(null);
+                      void runtime
+                        .retryMediaItem(item.id)
+                        .then(() => setStatus('Moment queued to send again.'))
+                        .catch(fail)
+                        .finally(() => setBusy(false));
+                    }}
+                  >
+                    <Text style={styles.smallButtonText}>Retry send</Text>
+                  </Pressable>
+                )}
               <Pressable
                 style={styles.smallButton}
                 onPress={() => {
@@ -431,7 +491,9 @@ export default function MediaVaultPanel() {
                 onPress={() => onDelete(item)}
                 disabled={busy}
               >
-                <Text style={[styles.smallButtonText, styles.smallDangerText]}>Delete</Text>
+                <Text style={[styles.smallButtonText, styles.smallDangerText]}>
+                  {STRINGS.delete}
+                </Text>
               </Pressable>
             </View>
 
@@ -492,30 +554,42 @@ export default function MediaVaultPanel() {
         );
       })}
     </ScrollView>
+    {photoInstantsEnabled && (
+      <PhotoInstantSheet
+        visible={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onDone={(message) => {
+          setError(null);
+          setStatus(message);
+        }}
+      />
+    )}
+    </>
   );
 }
 
-const makeStyles = (colors: Palette, headingFont?: string) =>
+const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
   StyleSheet.create({
     content: { paddingBottom: 36, gap: 12 },
-    card: { gap: 10 },
+    card: { gap: 10, padding: 16, borderRadius: radii.card },
     summaryHeader: {
       flexDirection: 'row',
       alignItems: 'flex-start',
       justifyContent: 'space-between',
       gap: 12,
     },
+    summaryActions: { flexDirection: 'row', gap: 6, flexShrink: 0 },
     cardTitle: {
       color: colors.textPrimary,
       fontSize: 16,
       fontWeight: '600',
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
-    caption: { color: colors.textSecondary, fontSize: 12, lineHeight: 18, flexShrink: 1 },
+    caption: { color: colors.textSecondary, fontSize: 12, lineHeight: 18, flexShrink: 1, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     input: {
       borderColor: colors.border,
       borderWidth: 1,
-      borderRadius: 10,
+      borderRadius: radii.input,
       color: colors.textPrimary,
       backgroundColor: colors.surfaceRaised,
       paddingHorizontal: 12,
@@ -523,7 +597,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     },
     button: {
       backgroundColor: colors.accent,
-      borderRadius: 10,
+      borderRadius: radii.pill,
       paddingVertical: 10,
       paddingHorizontal: 14,
       alignItems: 'center',
@@ -531,27 +605,28 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     secondary: { backgroundColor: colors.surfaceRaised },
     buttonRow: { flexDirection: 'row', gap: 8 },
     flex: { flex: 1 },
-    buttonText: { color: colors.onAccent, fontSize: 13, fontWeight: '700' },
+    buttonText: { color: colors.onAccent, fontSize: 13, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     disabled: { opacity: 0.4 },
-    error: { color: colors.danger, fontSize: 12, lineHeight: 17 },
-    status: { color: colors.textSecondary, fontSize: 12, lineHeight: 17 },
+    error: { color: colors.danger, fontSize: 12, lineHeight: 17, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    status: { color: colors.textSecondary, fontSize: 12, lineHeight: 17, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     empty: {
       color: colors.textSecondary,
-      fontSize: 14,
-      lineHeight: 20,
+      fontSize: 17,
+      lineHeight: 25,
       textAlign: 'center',
       marginTop: 20,
       paddingHorizontal: 12,
+      ...(headingFont ? { fontFamily: headingFont } : {}),
     },
     photo: {
       width: '100%',
-      height: 190,
-      borderRadius: 12,
+      height: 200,
+      borderRadius: radii.button,
       backgroundColor: colors.surfaceRaised,
     },
     videoPreview: {
       minHeight: 120,
-      borderRadius: 12,
+      borderRadius: radii.button,
       backgroundColor: colors.surfaceRaised,
       borderWidth: 1,
       borderColor: colors.border,
@@ -561,11 +636,13 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       padding: 12,
     },
     videoIcon: { color: colors.accent, fontSize: 28 },
-    videoLabel: { color: colors.textPrimary, fontSize: 13, fontWeight: '700' },
-    videoHint: { color: colors.textMuted, fontSize: 11 },
+    videoLabel: { color: colors.textPrimary, fontSize: 13, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    videoHint: { color: colors.textMuted, fontSize: 11, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     itemHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
     itemMeta: { flex: 1, gap: 5 },
-    itemTitle: { color: colors.textPrimary, fontSize: 13, fontWeight: '600' },
+    itemTitle: { color: colors.textPrimary, fontSize: 14, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    itemWhen: { color: colors.textMuted, fontSize: 12, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    failedText: { color: colors.danger, fontSize: 12, fontWeight: '700', alignSelf: 'center', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
     moodBadge: {
       color: colors.textPrimary,
@@ -576,23 +653,24 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       paddingVertical: 2,
       fontSize: 11,
       fontWeight: '600',
+      ...(bodyFont ? { fontFamily: bodyFont } : {}),
     },
-    timeBadge: { color: colors.textSecondary, fontSize: 11, fontWeight: '600' },
+    timeBadge: { color: colors.textSecondary, fontSize: 11, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     lockBadge: { color: colors.warning, fontSize: 11, fontWeight: '600' },
     starText: { color: colors.textMuted, fontSize: 22 },
     starOn: { color: colors.accent },
-    note: { color: colors.textPrimary, fontSize: 14, lineHeight: 20 },
-    noteEmpty: { color: colors.textMuted, fontSize: 12, fontStyle: 'italic' },
+    note: { color: colors.textPrimary, fontSize: 14, lineHeight: 20, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    noteEmpty: { color: colors.textMuted, fontSize: 12, fontStyle: 'italic', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
     smallButton: {
       backgroundColor: colors.surfaceRaised,
-      borderRadius: 9,
+      borderRadius: radii.pill,
       paddingVertical: 7,
       paddingHorizontal: 12,
     },
     smallDanger: { backgroundColor: colors.danger },
     smallDangerText: { color: colors.onAccent },
-    smallButtonText: { color: colors.textPrimary, fontSize: 12, fontWeight: '600' },
+    smallButtonText: { color: colors.textPrimary, fontSize: 12, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     editor: {
       marginTop: 6,
       paddingTop: 10,
@@ -605,6 +683,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       fontSize: 11,
       fontWeight: '700',
       textTransform: 'uppercase',
+      ...(bodyFont ? { fontFamily: bodyFont } : {}),
     },
     chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
     chip: {
@@ -616,6 +695,6 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       paddingVertical: 5,
     },
     chipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-    chipText: { color: colors.textSecondary, fontSize: 11, fontWeight: '600' },
+    chipText: { color: colors.textSecondary, fontSize: 11, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     chipTextActive: { color: colors.onAccent },
   });

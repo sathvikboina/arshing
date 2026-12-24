@@ -95,5 +95,5 @@ export const fontFamilies = {
 } as const;
 
 export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 20, xxl: 24, xxxl: 32, huge: 48 } as const;
-export const radii = { card: 18, button: 14, input: 14, pill: 999 } as const;
+export const radii = { card: 24, button: 20, input: 16, pill: 999 } as const;
 export const typeScale = { caption: 12, body: 15, title: 26, hero: 38 } as const;

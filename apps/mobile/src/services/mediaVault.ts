@@ -20,6 +20,8 @@ import {
   parseMediaFileName,
   parseMediaRelativePath,
   validateMediaImport,
+  validatePhotoInstantBytes,
+  validateVideoInstantBytes,
 } from '../utils/media';
 import { autoTimeOfDayTag, normalizeMoodTag, normalizeTimeOfDayTag } from '../utils/keepsakeMeta';
 import type { ArshDbApi, MediaItemRow, UpdateMediaItemMetadataInput } from '../storage/db';
@@ -41,6 +43,14 @@ export interface ImportLocalMediaOptions {
   isFavorite?: boolean;
   isClipLocked?: boolean;
   createdAtMs?: number;
+  /** Phase 3.1: queue this captured Moment for P2P instant delivery. */
+  queueForSend?: boolean;
+  /** Which strict capture validator to apply when queueForSend is true. */
+  instantKind?: 'photo' | 'video';
+  /** Phase 3.1: true when a video Moment was recorded without audio. */
+  isMuted?: boolean;
+  /** Earliest outbound pickup time (used to enforce the 3 s Undo window). */
+  nextRetryAt?: number | null;
 }
 
 export interface ExportMediaParcelOptions {
@@ -74,13 +84,29 @@ export async function importLocalMediaBytes(
   bytes: Uint8Array,
   opts: ImportLocalMediaOptions = {}
 ): Promise<MediaItemRow> {
-  const validated = validateMediaImport(bytes, {
-    declaredFileName: opts.declaredFileName,
-    declaredMimeType: opts.declaredMimeType,
-    durationMs: opts.durationMs,
-    note: opts.note,
-    createdAtMs: opts.createdAtMs,
-  });
+  const instantKind =
+    opts.instantKind ??
+    (opts.declaredMimeType === 'video/mp4' ||
+    (opts.declaredFileName ?? '').toLowerCase().endsWith('.mp4')
+      ? 'video'
+      : 'photo');
+  const validated =
+    opts.queueForSend && instantKind === 'video'
+      ? validateVideoInstantBytes(bytes, {
+          durationMs: opts.durationMs ?? 0,
+          isMuted: opts.isMuted === true,
+          note: opts.note,
+          createdAtMs: opts.createdAtMs,
+        })
+      : opts.queueForSend
+        ? validatePhotoInstantBytes(bytes, { note: opts.note, createdAtMs: opts.createdAtMs })
+        : validateMediaImport(bytes, {
+            declaredFileName: opts.declaredFileName,
+            declaredMimeType: opts.declaredMimeType,
+            durationMs: opts.durationMs,
+            note: opts.note,
+            createdAtMs: opts.createdAtMs,
+          });
   const id = randomUuidV4();
   const fileName = buildMediaFileName(id, validated.extension);
   const checksum = sha256Hex(bytes);
@@ -107,6 +133,10 @@ export async function importLocalMediaBytes(
       isFavorite: opts.isFavorite,
       isClipLocked: opts.isClipLocked,
       createdAtMs,
+      syncState: opts.queueForSend ? 'queued' : 'local_only',
+      isMuted:
+        'isMuted' in validated ? validated.isMuted === true : opts.isMuted === true,
+      nextRetryAt: opts.nextRetryAt,
     });
   } catch (err) {
     // Do not leave an orphaned media blob if SQLite rejects the insert.

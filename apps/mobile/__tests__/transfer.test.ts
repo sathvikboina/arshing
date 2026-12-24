@@ -381,6 +381,77 @@ describe('Phase 2 deletion + retry backoff (V, §7.3)', () => {
     expect(engineB.isInboundBusy()).toBe(false);
   });
 
+  test('delete-for-both: online DELETE_CLIP removes peer file/row, tombstones both, and ACKs', async () => {
+    const sender = await makePhone('Sender');
+    const receiver = await makePhone('Receiver');
+    const fsA = makeIsolatedFileStore().fs;
+    const fsB = makeIsolatedFileStore().fs;
+    const { id } = await seedSentClip(sender, fsA, { bytes: bytesOf(1_500, 3) });
+    const now = 20_000;
+    const engineA = new TransferEngine(sender.transferDb, fsA, { now: () => now });
+    const engineB = new TransferEngine(receiver.transferDb, fsB, { now: () => now });
+    const { dcA, dcB } = wireEngines(engineA, engineB);
+    engineA.setSyncAllowed(true);
+    engineB.setSyncAllowed(true);
+    await engineA.pumpOutbound();
+    await waitFor(async () => (await receiver.api.getClipById(id))?.audio_state === 'present');
+    expect(await fsB.exists('vault', `${id}.m4a`)).toBe(true);
+
+    await engineA.deleteClipLocally(id);
+    await waitFor(async () => receiver.api.isTombstoned(id));
+
+    expect(await sender.api.getClipById(id)).toBeNull();
+    expect(await fsA.exists('vault', `${id}.m4a`)).toBe(false);
+    expect(await sender.api.isTombstoned(id)).toBe(true);
+    expect(await receiver.api.getClipById(id)).toBeNull();
+    expect(await fsB.exists('vault', `${id}.m4a`)).toBe(false);
+    expect(await receiver.api.isTombstoned(id)).toBe(true);
+    expect(dcA.sentFrames().some((f) => f.type === 'DELETE_CLIP' && f.id === id)).toBe(true);
+    expect(dcB.sentFrames().some((f) => f.type === 'ACK' && f.id === id)).toBe(true);
+  });
+
+  test('delete-for-both: offline Kiss tombstone flushes DELETE_CLIP on reconnect', async () => {
+    const sender = await makePhone('Sender');
+    const receiver = await makePhone('Receiver');
+    const fsA = makeIsolatedFileStore().fs;
+    const fsB = makeIsolatedFileStore().fs;
+    const bytes = bytesOf(1_100, 4);
+    const id = randomUuidV4();
+    const checksum = sha256Hex(bytes);
+    await fsA.writeBytes('vault', `${id}.m4a`, bytes);
+    await sender.api.insertRecordedClip({
+      id,
+      fileSizeBytes: bytes.byteLength,
+      durationMs: 4_000,
+      checksumSha256: checksum,
+      contextTag: 'Evening',
+      memoryNote: null,
+      createdAt: 1_700_000_000_000,
+    });
+    await fsB.writeBytes('vault', `${id}.m4a`, bytes);
+    await receiver.api.commitReceivedClip({
+      meta: validMeta(id, bytes),
+      expectedLocalDirection: 'received',
+      localUri: `arsh/vault/${id}.m4a`,
+      receivedAt: 8_000,
+    });
+    const now = 30_000;
+    const engineA = new TransferEngine(sender.transferDb, fsA, { now: () => now });
+    const engineB = new TransferEngine(receiver.transferDb, fsB, { now: () => now });
+    await engineA.deleteClipLocally(id);
+    expect(await sender.api.isTombstoned(id)).toBe(true);
+    expect((await receiver.api.getClipById(id))?.audio_state).toBe('present');
+
+    const { dcA } = wireEngines(engineA, engineB);
+    engineA.setSyncAllowed(true);
+    engineB.setSyncAllowed(true);
+    await waitFor(async () => receiver.api.isTombstoned(id));
+
+    expect(await receiver.api.getClipById(id)).toBeNull();
+    expect(await fsB.exists('vault', `${id}.m4a`)).toBe(false);
+    expect(dcA.sentFrames().some((f) => f.type === 'DELETE_CLIP' && f.id === id)).toBe(true);
+  });
+
   test('retry backoff 5s -> 15s -> 45s -> 120s -> failed on 5th attempt; STORAGE_FULL pauses 120s without consuming attempt', async () => {
     const phone = await makePhone('Sender');
     const fs = makeIsolatedFileStore().fs;
@@ -496,5 +567,38 @@ describe('Phase 2 deletion + retry backoff (V, §7.3)', () => {
     expect(await fsB.sha256Hex('vault', `${id}.m4a`)).toBe(checksum);
     expect((await receiver.api.getClipById(id))?.audio_state).toBe('present');
     expect(dc.sentFrames().at(-1)).toMatchObject({ type: 'ACK', id });
+  });
+});
+
+describe('Delete-for-both audio tombstone guards', () => {
+  test('late CLIP_META and direct commit cannot resurrect a deleted Kiss', async () => {
+    const phone = await makePhone('Receiver');
+    const fs = makeIsolatedFileStore().fs;
+    const bytes = bytesOf(900, 7);
+    const id = randomUuidV4();
+    const meta = validMeta(id, bytes);
+    await phone.api.deleteClipLocally(id, 5_000);
+
+    const dc = new FakeChannel();
+    const engine = new TransferEngine(phone.transferDb, fs, { now: () => 9_000 });
+    engine.attachChannel(dc);
+    engine.setSyncAllowed(true);
+
+    await engine.handleControlFrame(meta);
+    expect(dc.sentFrames().at(-1)).toMatchObject({ type: 'ACK', id });
+    expect(engine.isInboundBusy()).toBe(false);
+    expect(await phone.api.getClipById(id)).toBeNull();
+
+    expect(
+      await phone.api.commitReceivedClip({
+        meta,
+        expectedLocalDirection: 'received',
+        localUri: `arsh/vault/${id}.m4a`,
+        receivedAt: 9_000,
+      })
+    ).toBe(false);
+    expect(await phone.api.getClipById(id)).toBeNull();
+    expect(await fs.list('vault')).toHaveLength(0);
+    expect(await fs.list('tmp/transfers')).toHaveLength(0);
   });
 });

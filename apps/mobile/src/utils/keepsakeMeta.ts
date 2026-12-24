@@ -7,6 +7,12 @@ import {
   type TimeOfDayTag,
 } from '../types/models';
 
+export {
+  formatFriendlyTimestamp,
+  formatTimestamp,
+  formatWhen,
+} from './time';
+
 export const DEFAULT_MOOD_TAG: MoodTag = 'BIG_KISS';
 
 export const MOOD_TAG_META: Record<MoodTag, { label: string; emoji: string }> = {

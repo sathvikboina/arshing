@@ -17,11 +17,15 @@ import { BRAND } from '../branding/brand.config';
 import { STRINGS } from '../i18n/en';
 import { PlaybackController, type PlayableClip } from '../services/audio';
 import { preferences, type AppPreferences } from '../services/preferences';
+import { isCameraSheetOpen } from '../services/cameraSession';
+import { registerPlaybackInterrupt } from '../services/audio';
 import { runtime } from '../services/runtime';
 import {
   createShakeToPlayGate,
   GRAVITY_EARTH,
-  pickShakeFavorite,
+  SHAKE_TOAST_MS,
+  triggerShakeToPlay,
+  type ShakeToastState,
 } from '../services/shakeToPlay';
 import {
   SLEEP_TIMER_OPTIONS_MIN,
@@ -30,8 +34,9 @@ import {
 import {
   MOOD_TAG_META,
   clampInt,
+  formatFriendlyTimestamp,
 } from '../utils/keepsakeMeta';
-import { smartShuffle } from '../utils/smartShuffle';
+import { favoritesFirstShuffle } from '../utils/smartShuffle';
 import {
   MOOD_TAGS,
   TIME_OF_DAY_TAGS,
@@ -43,7 +48,7 @@ import { SurfaceCard } from '../components/SurfaceCard';
 import { StatusBadge, type ClipStatus } from '../components/StatusBadge';
 import MediaVaultPanel from './MediaVaultPanel';
 import { useTheme } from '../theme/ThemeProvider';
-import type { Palette } from '../theme/tokens';
+import { radii, type Palette } from '../theme/tokens';
 
 type Tab = 'received' | 'sent' | 'favorites';
 
@@ -101,18 +106,6 @@ function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
-function formatWhen(ts: number): string {
-  const d = new Date(ts);
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (sameDay) return time;
-  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${time}`;
-}
-
 export default function VaultScreen({
   sleepActive = false,
   onSleepActiveChange,
@@ -130,6 +123,7 @@ export default function VaultScreen({
   const [sleepQueueActive, setSleepQueueActive] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<AppPreferences>(() => preferences.get());
+  const [shakeToast, setShakeToast] = useState<ShakeToastState | null>(null);
 
   const playbackRef = useRef<PlaybackController | null>(null);
   if (!playbackRef.current) playbackRef.current = new PlaybackController();
@@ -137,9 +131,13 @@ export default function VaultScreen({
   if (!sleepRef.current) sleepRef.current = new SleepQueueEngine();
   const clipsRef = useRef<ClipRow[]>([]);
   clipsRef.current = clips;
+  const shakeToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { colors, fonts } = useTheme();
-  const styles = useMemo(() => makeStyles(colors, fonts.heading), [colors, fonts.heading]);
+  const styles = useMemo(
+    () => makeStyles(colors, fonts.heading, fonts.body),
+    [colors, fonts.heading, fonts.body]
+  );
 
   useEffect(() => runtime.subscribe(setSnap), []);
   useEffect(() => {
@@ -148,12 +146,25 @@ export default function VaultScreen({
     return unsub;
   }, []);
 
+  // Moment arrivals show a subtle badge on the Moments tab; opening/viewing
+  // the section clears it. Shake-to-Play is disabled while the Moments camera
+  // sheet is open as well as while this media section is selected.
+  useEffect(() => {
+    if (section === 'media' && snap.unseenMediaCount > 0) {
+      runtime.markMediaSeen();
+    }
+    if (section === 'audio' && snap.unseenKissesCount > 0) {
+      runtime.markKissesSeen();
+    }
+  }, [section, snap.unseenMediaCount, snap.unseenKissesCount, snap.clipsVersion]);
+
   useEffect(() => {
     const playback = playbackRef.current;
     const sleep = sleepRef.current;
     return () => {
       sleep?.stop();
       void playback?.stop();
+      if (shakeToastTimerRef.current) clearTimeout(shakeToastTimerRef.current);
     };
   }, []);
 
@@ -184,7 +195,10 @@ export default function VaultScreen({
   }, [clips, tab]);
 
   const playableInTab = useMemo(
-    () => filtered.filter(isPlayable).map(toPlayable),
+    () =>
+      filtered
+        .filter((clip) => isPlayable(clip) && clip.is_clip_locked !== 1)
+        .map(toPlayable),
     [filtered]
   );
 
@@ -205,6 +219,11 @@ export default function VaultScreen({
     setSleepQueueActive(false);
     onSleepActiveChange?.(false);
   }, [onSleepActiveChange]);
+
+  // Pause any active voice/sleep playback before video recording starts.
+  useEffect(() => {
+    return registerPlaybackInterrupt(() => stopPlayback());
+  }, [stopPlayback]);
 
   const onPlayOne = useCallback(
     async (clip: ClipRow) => {
@@ -231,8 +250,11 @@ export default function VaultScreen({
       return;
     }
     if (playableInTab.length === 0) return;
-    // Weighted smart shuffle without replacement (favorites/new/stale favored).
-    const ordered = BRAND.features.keepsakeV11 ? smartShuffle(playableInTab) : playableInTab;
+    // Unlocked favorites first, then other unlocked kisses, lightly shuffled
+    // within each group without replacement.
+    const ordered = BRAND.features.keepsakeV11
+      ? favoritesFirstShuffle(playableInTab)
+      : playableInTab;
     setPlayAllActive(true);
     await playbackRef.current!.playAll(ordered, {
       onTrackChange,
@@ -286,7 +308,17 @@ export default function VaultScreen({
     }
   }, [onSleepActiveChange, onTrackChange, sleepQueueActive, stopPlayback]);
 
-  // Foreground-only Shake-to-Play: plays a weighted-random unlocked favorite.
+  const showShakeToast = useCallback((next: ShakeToastState) => {
+    setShakeToast(next);
+    if (shakeToastTimerRef.current) clearTimeout(shakeToastTimerRef.current);
+    shakeToastTimerRef.current = setTimeout(() => {
+      shakeToastTimerRef.current = null;
+      setShakeToast(null);
+    }, SHAKE_TOAST_MS);
+  }, []);
+
+  // Foreground-only Shake-to-Play: plays a weighted-random unlocked favorite,
+  // pulses a light haptic, and shows the warm floating-pill feedback.
   useEffect(() => {
     if (!BRAND.features.keepsakeV11 || section === 'media') return;
     let cancelled = false;
@@ -304,18 +336,25 @@ export default function VaultScreen({
         Accelerometer.setUpdateInterval(120);
         subscription = Accelerometer.addListener(({ x, y, z }) => {
           const current = preferences.get();
-          const triggered = gate.handleAcceleration(
-            x * GRAVITY_EARTH,
-            y * GRAVITY_EARTH,
-            z * GRAVITY_EARTH,
-            {
+          const profile = runtime.getSnapshot();
+          const pick = triggerShakeToPlay({
+            gate,
+            clips: clipsRef.current,
+            x: x * GRAVITY_EARTH,
+            y: y * GRAVITY_EARTH,
+            z: z * GRAVITY_EARTH,
+            context: {
               enabled: current.shakeToPlayEnabled,
               isForeground: appState === 'active',
               isAppLocked: current.appLocked,
-            }
-          );
-          if (!triggered) return;
-          const pick = pickShakeFavorite(clipsRef.current);
+              isCameraOpen: isCameraSheetOpen(),
+            },
+            labelFor: (clip) =>
+              `${clip.direction === 'received' ? profile.partnerName : profile.myName} · ${
+                clip.time_of_day_tag || clip.context_tag || 'Kiss'
+              }`,
+            onToast: showShakeToast,
+          });
           if (!pick) return;
           const playback = playbackRef.current;
           if (!playback) return;
@@ -334,7 +373,7 @@ export default function VaultScreen({
       subscription?.remove();
       appSub.remove();
     };
-  }, [onTrackChange, section, stopPlayback]);
+  }, [onTrackChange, section, showShakeToast, stopPlayback]);
 
   const onToggleFavorite = useCallback(
     async (clip: ClipRow) => {
@@ -388,12 +427,12 @@ export default function VaultScreen({
   const onDelete = useCallback(
     (clip: ClipRow) => {
       Alert.alert(
-        'Delete this clip?',
-        'It will be removed from this phone and will not come back from your partner.',
+        STRINGS.deleteKissTitle,
+        STRINGS.deleteForBothNote,
         [
-          { text: 'Cancel', style: 'cancel' },
+          { text: STRINGS.cancel, style: 'cancel' },
           {
-            text: 'Delete',
+            text: STRINGS.delete,
             style: 'destructive',
             onPress: async () => {
               setBusyId(clip.id);
@@ -433,7 +472,7 @@ export default function VaultScreen({
             <View style={styles.tagRow}>
               <Text style={styles.contextTag}>{item.time_of_day_tag || item.context_tag || 'Clip'}</Text>
               <Text style={styles.duration}>{formatDuration(item.duration_ms)}</Text>
-              <Text style={styles.when}>{formatWhen(item.created_at)}</Text>
+              <Text style={styles.when}>{formatFriendlyTimestamp(item.created_at)}</Text>
             </View>
             {BRAND.features.keepsakeV11 && (
               <View style={styles.keepsakeRow}>
@@ -448,12 +487,16 @@ export default function VaultScreen({
             ) : (
               <Text style={styles.noteEmpty}>No note</Text>
             )}
-            <View style={styles.statusRow}>
-              <StatusBadge status={badgeStatus(status.text)} />
-              {item.played_count > 0 && (
-                <Text style={styles.played}>Played {item.played_count}×</Text>
-              )}
-            </View>
+            {(status.tone === 'bad' || status.tone === 'warn' || item.played_count > 0) && (
+              <View style={styles.statusRow}>
+                {(status.tone === 'bad' || status.tone === 'warn') && (
+                  <StatusBadge status={badgeStatus(status.text)} />
+                )}
+                {item.played_count > 0 && (
+                  <Text style={styles.played}>Played {item.played_count}×</Text>
+                )}
+              </View>
+            )}
           </View>
           <Pressable
             style={styles.star}
@@ -570,8 +613,18 @@ export default function VaultScreen({
         <View style={styles.sectionTabs}>
           {(
             [
-              ['audio', 'Voice jar'],
-              ['media', 'Photos & videos'],
+              [
+                'audio',
+                snap.unseenKissesCount > 0
+                  ? `${STRINGS.vaultKisses} · ${snap.unseenKissesCount} new`
+                  : STRINGS.vaultKisses,
+              ],
+              [
+                'media',
+                snap.unseenMediaCount > 0
+                  ? `${STRINGS.vaultMoments} · ${snap.unseenMediaCount} new`
+                  : STRINGS.vaultMoments,
+              ],
             ] as Array<['audio' | 'media', string]>
           ).map(([key, label]) => (
             <Pressable
@@ -739,20 +792,28 @@ export default function VaultScreen({
         ListEmptyComponent={
           <Text style={styles.empty}>
             {tab === 'favorites'
-              ? 'No favorites yet. Tap the star on a clip you want to keep close.'
+              ? STRINGS.emptyFavorites
               : tab === 'sent'
-                ? 'Nothing sent yet. Hold the orb on Home to record.'
-                : 'No received clips yet. They will appear here after syncing.'}
+                ? 'No kisses sent yet — hold the orb on Home to share one'
+                : STRINGS.emptyKisses}
           </Text>
         }
       />
         </>
       )}
+      {shakeToast ? (
+        <View style={styles.shakePill} pointerEvents="none" accessibilityLiveRegion="polite">
+          <Text style={styles.shakePillTitle}>{shakeToast.message}</Text>
+          {shakeToast.label ? (
+            <Text style={styles.shakePillLabel}>{shakeToast.label}</Text>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
 
-const makeStyles = (colors: Palette, headingFont?: string) =>
+const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 22, paddingTop: 34 },
     header: { marginBottom: 16 },
@@ -773,29 +834,29 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     sectionTabs: {
       flexDirection: 'row',
       backgroundColor: colors.surfaceRaised,
-      borderRadius: 12,
+      borderRadius: radii.input,
       padding: 4,
       gap: 4,
       marginBottom: 10,
       borderWidth: 1,
       borderColor: colors.border,
     },
-    sectionTab: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
+    sectionTab: { flex: 1, paddingVertical: 10, borderRadius: radii.input, alignItems: 'center' },
     sectionTabActive: { backgroundColor: colors.accent },
-    sectionTabText: { color: colors.textSecondary, fontSize: 12, fontWeight: '700' },
+    sectionTabText: { color: colors.textSecondary, fontSize: 12, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     sectionTabTextActive: { color: colors.onAccent },
     tabs: {
       flexDirection: 'row',
       backgroundColor: colors.surface,
-      borderRadius: 14,
+      borderRadius: radii.card,
       padding: 5,
       gap: 4,
       borderWidth: 1,
       borderColor: colors.border,
     },
-    tab: { flex: 1, paddingVertical: 11, borderRadius: 10, alignItems: 'center' },
+    tab: { flex: 1, paddingVertical: 11, borderRadius: radii.input, alignItems: 'center' },
     tabActive: { backgroundColor: colors.surfaceRaised },
-    tabText: { color: colors.textSecondary, fontSize: 14, fontWeight: '600' },
+    tabText: { color: colors.textSecondary, fontSize: 14, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     tabTextActive: { color: colors.textPrimary },
     playAll: {
       marginTop: 10,
@@ -805,7 +866,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       alignItems: 'center',
     },
     playAllActive: { opacity: 0.75 },
-    playAllText: { color: colors.onAccent, fontWeight: '700', fontSize: 15 },
+    playAllText: { color: colors.onAccent, fontWeight: '700', fontSize: 15, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     sleepPanel: {
       marginTop: 10,
       borderRadius: 14,
@@ -816,7 +877,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       gap: 8,
     },
     sleepHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-    sleepTitle: { color: colors.textPrimary, fontSize: 13, fontWeight: '700', flex: 1 },
+    sleepTitle: { color: colors.textPrimary, fontSize: 13, fontWeight: '700', flex: 1, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     sleepStart: {
       borderRadius: 999,
       paddingHorizontal: 14,
@@ -824,8 +885,8 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       backgroundColor: colors.accent,
     },
     sleepStartActive: { backgroundColor: colors.danger },
-    sleepStartText: { color: colors.onAccent, fontSize: 12, fontWeight: '700' },
-    sleepLabel: { color: colors.textSecondary, fontSize: 12 },
+    sleepStartText: { color: colors.onAccent, fontSize: 12, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    sleepLabel: { color: colors.textSecondary, fontSize: 12, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     stepperRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
     stepper: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     stepButton: {
@@ -843,7 +904,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     timerChips: { flexDirection: 'row', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' },
     toggleRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
     listContent: { paddingTop: 12, paddingBottom: 32, gap: 12 },
-    card: { padding: 16 },
+    card: { padding: 18 },
     cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
     playButton: {
       width: 42,
@@ -856,9 +917,9 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     playIcon: { color: colors.accent, fontSize: 16 },
     cardMeta: { flex: 1, gap: 4 },
     tagRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-    contextTag: { color: colors.accent, fontSize: 12, fontWeight: '700', textTransform: 'uppercase' },
-    duration: { color: colors.textSecondary, fontSize: 12 },
-    when: { color: colors.textMuted, fontSize: 12 },
+    contextTag: { color: colors.accent, fontSize: 12, fontWeight: '700', textTransform: 'uppercase', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    duration: { color: colors.textSecondary, fontSize: 12, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    when: { color: colors.textMuted, fontSize: 12, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     keepsakeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
     moodBadge: {
       color: colors.textPrimary,
@@ -869,12 +930,13 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       paddingVertical: 2,
       fontSize: 11,
       fontWeight: '600',
+      ...(bodyFont ? { fontFamily: bodyFont } : {}),
     },
     lockBadge: { color: colors.warning, fontSize: 11, fontWeight: '600' },
-    note: { color: colors.textPrimary, fontSize: 15, lineHeight: 20 },
-    noteEmpty: { color: colors.textMuted, fontSize: 13, fontStyle: 'italic' },
+    note: { color: colors.textPrimary, fontSize: 15, lineHeight: 21, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    noteEmpty: { color: colors.textMuted, fontSize: 13, fontStyle: 'italic', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
-    played: { color: colors.textMuted, fontSize: 11 },
+    played: { color: colors.textMuted, fontSize: 11, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     star: { padding: 2 },
     starText: { color: colors.textMuted, fontSize: 22 },
     starOn: { color: colors.accent },
@@ -886,7 +948,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       borderTopColor: colors.border,
       gap: 6,
     },
-    editorLabel: { color: colors.textSecondary, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
+    editorLabel: { color: colors.textSecondary, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     editorChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
     editorChip: {
       borderRadius: 999,
@@ -897,19 +959,51 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       paddingVertical: 5,
     },
     editorChipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-    editorChipText: { color: colors.textSecondary, fontSize: 11, fontWeight: '600' },
+    editorChipText: { color: colors.textSecondary, fontSize: 11, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     editorChipTextActive: { color: colors.onAccent },
     actionsRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
     smallButton: {
       backgroundColor: colors.surfaceRaised,
-      borderRadius: 9,
+      borderRadius: radii.pill,
       paddingVertical: 8,
       paddingHorizontal: 14,
     },
     smallDanger: { backgroundColor: colors.danger },
-    smallButtonText: { color: colors.textPrimary, fontSize: 13, fontWeight: '600' },
+    smallButtonText: { color: colors.textPrimary, fontSize: 13, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     deleteLink: { alignSelf: 'flex-end', marginTop: 8 },
-    deleteLinkText: { color: colors.textSecondary, fontSize: 12 },
-    empty: { color: colors.textSecondary, fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 32 },
+    deleteLinkText: { color: colors.textSecondary, fontSize: 12, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    empty: {
+      color: colors.textSecondary,
+      fontSize: 17,
+      lineHeight: 25,
+      textAlign: 'center',
+      marginTop: 32,
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
     disabled: { opacity: 0.4 },
+    shakePill: {
+      position: 'absolute',
+      left: 20,
+      right: 20,
+      bottom: 24,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 18,
+      paddingVertical: 12,
+      alignItems: 'center',
+      gap: 2,
+    },
+    shakePillTitle: {
+      color: colors.textPrimary,
+      fontSize: 14,
+      fontWeight: '700',
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    shakePillLabel: {
+      color: colors.textSecondary,
+      fontSize: 12,
+      ...(bodyFont ? { fontFamily: bodyFont } : {}),
+    },
   });

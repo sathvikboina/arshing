@@ -8,16 +8,24 @@ import {
   MAX_DURATION_MS,
   MAX_JSON_FRAME_BYTES,
   MAX_MEMORY_NOTE_CHARS,
+  MAX_MEDIA_FILE_BYTES,
+  MAX_PHOTO_INSTANT_BYTES,
+  MAX_VIDEO_INSTANT_BYTES,
   MIN_BINARY_FRAME_BYTES,
   MIN_DURATION_MS,
+  VIDEO_INSTANT_MAX_MS,
+  VIDEO_INSTANT_MIN_MS,
   WIRE_PROTOCOL_VERSION,
   type AckFrame,
   type ClipEndFrame,
   type ClipMetaFrame,
   type ControlFrame,
+  type DeleteClipFrame,
+  type DeleteMomentFrame,
   type NackReason,
   type SharedClipMetadata,
 } from '../types/models';
+import { isMoodTag, isTimeOfDayTag } from './keepsakeMeta';
 
 export const UUID_V4_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -143,11 +151,67 @@ const NOTE_OK = (v: unknown): boolean =>
 const TAG_OK = (v: unknown): boolean => typeof v === 'string' && v.length <= MAX_CONTEXT_TAG_CHARS;
 const TS_NULLABLE = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v));
 
+/** True only for an explicitly tagged Phase 3.1 photo instant meta frame. */
+export function isPhotoInstantMeta(meta: Partial<ClipMetaFrame>): boolean {
+  return !!meta && meta.item_kind === 'photo_instant';
+}
+
+/** True only for an explicitly tagged Phase 3.1 video moment meta frame. */
+export function isVideoInstantMeta(meta: Partial<ClipMetaFrame>): boolean {
+  return !!meta && meta.item_kind === 'video_instant';
+}
+
+/** True for either P2P media moment (photo or video), never audio clips. */
+export function isMediaInstantMeta(meta: Partial<ClipMetaFrame>): boolean {
+  return isPhotoInstantMeta(meta) || isVideoInstantMeta(meta);
+}
+
 export function isValidClipMeta(meta: Partial<ClipMetaFrame>): meta is ClipMetaFrame {
+  if (!meta || meta.type !== 'CLIP_META' || meta.v !== WIRE_PROTOCOL_VERSION) return false;
+  const kind = meta.item_kind ?? 'audio';
+  if (kind !== 'audio' && kind !== 'photo_instant' && kind !== 'video_instant') return false;
+  if (kind === 'photo_instant') {
+    // Photo instants are always JPEG photos: zero audio duration, a valid
+    // keepsake mood tag, and a time-of-day context tag.
+    return (
+      isSafeUuidV4(meta.id) &&
+      (meta.originDirection === 'sent_by_sender' ||
+        meta.originDirection === 'originally_from_peer') &&
+      typeof meta.isResync === 'boolean' &&
+      typeof meta.createdAt === 'number' &&
+      Number.isFinite(meta.createdAt) &&
+      meta.durationMs === 0 &&
+      Number.isInteger(meta.fileSizeBytes) &&
+      meta.fileSizeBytes! >= 1 &&
+      meta.fileSizeBytes! <= MAX_PHOTO_INSTANT_BYTES &&
+      isSha256Hex(meta.checksumSha256) &&
+      isMoodTag(meta.moodTag) &&
+      isTimeOfDayTag(meta.contextTag) &&
+      NOTE_OK(meta.memoryNote)
+    );
+  }
+  if (kind === 'video_instant') {
+    return (
+      isSafeUuidV4(meta.id) &&
+      (meta.originDirection === 'sent_by_sender' ||
+        meta.originDirection === 'originally_from_peer') &&
+      typeof meta.isResync === 'boolean' &&
+      typeof meta.createdAt === 'number' &&
+      Number.isFinite(meta.createdAt) &&
+      Number.isInteger(meta.durationMs) &&
+      meta.durationMs! >= VIDEO_INSTANT_MIN_MS &&
+      meta.durationMs! <= VIDEO_INSTANT_MAX_MS &&
+      Number.isInteger(meta.fileSizeBytes) &&
+      meta.fileSizeBytes! >= 1 &&
+      meta.fileSizeBytes! <= MAX_VIDEO_INSTANT_BYTES &&
+      isSha256Hex(meta.checksumSha256) &&
+      isMoodTag(meta.moodTag) &&
+      isTimeOfDayTag(meta.contextTag) &&
+      NOTE_OK(meta.memoryNote) &&
+      (meta.isMuted === undefined || typeof meta.isMuted === 'boolean')
+    );
+  }
   return (
-    !!meta &&
-    meta.type === 'CLIP_META' &&
-    meta.v === WIRE_PROTOCOL_VERSION &&
     isSafeUuidV4(meta.id) &&
     (meta.originDirection === 'sent_by_sender' || meta.originDirection === 'originally_from_peer') &&
     typeof meta.isResync === 'boolean' &&
@@ -193,7 +257,7 @@ export function isValidClipEnd(f: Partial<ClipEndFrame>): f is ClipEndFrame {
     isSafeUuidV4(f.id) &&
     Number.isInteger(f.totalBytes) &&
     f.totalBytes! >= 1 &&
-    f.totalBytes! <= MAX_AUDIO_FILE_BYTES &&
+    f.totalBytes! <= MAX_MEDIA_FILE_BYTES &&
     isSha256Hex(f.checksumSha256)
   );
 }
@@ -220,6 +284,25 @@ const NACK_REASONS: readonly NackReason[] = [
   'PAIRING_UNVERIFIED',
 ];
 
+function isValidDeleteFrame(f: Partial<DeleteClipFrame | DeleteMomentFrame>): boolean {
+  return (
+    !!f &&
+    isSafeUuidV4(f.id) &&
+    typeof f.deletedAt === 'number' &&
+    Number.isFinite(f.deletedAt) &&
+    f.deletedAt >= 0 &&
+    Number.isInteger(f.deletedAt)
+  );
+}
+
+export function isValidDeleteClip(f: Partial<DeleteClipFrame>): f is DeleteClipFrame {
+  return !!f && f.type === 'DELETE_CLIP' && f.v === WIRE_PROTOCOL_VERSION && isValidDeleteFrame(f);
+}
+
+export function isValidDeleteMoment(f: Partial<DeleteMomentFrame>): f is DeleteMomentFrame {
+  return !!f && f.type === 'DELETE_MOMENT' && f.v === WIRE_PROTOCOL_VERSION && isValidDeleteFrame(f);
+}
+
 /** Strict runtime schema check for every Phase 2 control frame. */
 export function isValidControlFrame(frame: unknown): frame is ControlFrame {
   if (typeof frame !== 'object' || frame === null) return false;
@@ -245,6 +328,10 @@ export function isValidControlFrame(frame: unknown): frame is ControlFrame {
           f.reason === 'USER_DELETED' ||
           f.reason === 'CHANNEL_CLOSING')
       );
+    case 'DELETE_CLIP':
+      return isValidDeleteClip(f as DeleteClipFrame);
+    case 'DELETE_MOMENT':
+      return isValidDeleteMoment(f as DeleteMomentFrame);
     case 'MANIFEST_BEGIN':
       return (
         isSafeUuidV4(f.snapshotId) &&

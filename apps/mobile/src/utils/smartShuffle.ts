@@ -10,6 +10,9 @@ export const STALE_UNPLAYED_WEIGHT = 2;
 
 export interface ShuffleCandidate {
   is_favorite?: 0 | 1 | boolean;
+  isFavorite?: boolean;
+  is_clip_locked?: 0 | 1 | boolean;
+  isClipLocked?: boolean;
   played_count?: number;
   last_played_at?: number | null;
 }
@@ -20,9 +23,22 @@ export interface SmartShuffleOptions {
   rng?: () => number;
 }
 
+
+function isFavoriteCandidate(item: ShuffleCandidate): boolean {
+  return item.is_favorite === 1 || item.is_favorite === true || item.isFavorite === true;
+}
+
+function isLockedCandidate(item: ShuffleCandidate): boolean {
+  return (
+    item.is_clip_locked === 1 ||
+    item.is_clip_locked === true ||
+    item.isClipLocked === true
+  );
+}
+
 export function shuffleWeight(item: ShuffleCandidate, now: number): number {
   let weight = BASE_WEIGHT;
-  if (item.is_favorite === 1 || item.is_favorite === true) weight += FAVORITE_WEIGHT;
+  if (isFavoriteCandidate(item)) weight += FAVORITE_WEIGHT;
   const playedCount = item.played_count ?? 0;
   const lastPlayedAt = item.last_played_at ?? null;
   if (playedCount === 0) {
@@ -63,4 +79,20 @@ export function smartShuffle<T extends ShuffleCandidate>(
     result.push(remaining.splice(chosen, 1)[0]);
   }
   return result;
+}
+
+
+/**
+ * Favorites-first Play All ordering: exclude locked keepsakes, then place every
+ * unlocked favorite before every unlocked non-favorite. Each group is lightly
+ * shuffled with the existing weighted smartShuffle, with no replacement.
+ */
+export function favoritesFirstShuffle<T extends ShuffleCandidate>(
+  items: readonly T[],
+  options: SmartShuffleOptions = {}
+): T[] {
+  const unlocked = items.filter((item) => !isLockedCandidate(item));
+  const favorites = unlocked.filter((item) => isFavoriteCandidate(item));
+  const others = unlocked.filter((item) => !isFavoriteCandidate(item));
+  return [...smartShuffle(favorites, options), ...smartShuffle(others, options)];
 }

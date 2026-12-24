@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,6 +15,7 @@ import {
 import { Directory, File } from 'expo-file-system';
 import * as Linking from 'expo-linking';
 import { ArshbakError } from '../backup/arshbak';
+import { ParcelError } from '../backup/parcel';
 import { BRAND } from '../branding/brand.config';
 import { STRINGS } from '../i18n/en';
 import { runtime } from '../services/runtime';
@@ -22,7 +24,7 @@ import type { MixPresetRow } from '../storage/db';
 import { SurfaceCard } from '../components/SurfaceCard';
 import { useTheme } from '../theme/ThemeProvider';
 import { MOOD_TAGS, type MoodTag } from '../types/models';
-import type { Palette } from '../theme/tokens';
+import { radii, type Palette } from '../theme/tokens';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -57,6 +59,40 @@ function describeBackupError(err: unknown): string {
   return err instanceof Error ? err.message : 'Backup operation failed.';
 }
 
+function describeParcelError(err: unknown): string {
+  if (err instanceof ParcelError) {
+    switch (err.code) {
+      case 'PASSWORD_TOO_SHORT':
+        return 'Parcel password must be at least 10 characters.';
+      case 'UNSUPPORTED_KDF_PARAMS':
+        return 'Unsupported parcel KDF parameters. This file cannot be opened safely.';
+      case 'DECRYPTION_FAILED':
+        return 'Wrong password, or the parcel is corrupted/tampered.';
+      case 'ZIP_BOMB_LIMIT':
+        return 'Parcel exceeds safe extraction limits.';
+      case 'ENTRY_TOO_LARGE':
+        return 'A parcel item is larger than the allowed limit.';
+      case 'UNSAFE_ZIP_ENTRY':
+        return 'Parcel contains an unsafe or unexpected path and was rejected.';
+      case 'INVALID_MAGIC':
+      case 'INVALID_HEADER':
+        return 'That file is not a valid Arsh keepsake parcel.';
+      case 'MISSING_REQUIRED_ENTRY':
+        return 'Parcel is missing required media or manifest entries.';
+      case 'INVALID_MANIFEST':
+        return 'Parcel metadata is invalid and was rejected.';
+      case 'UNSUPPORTED_MEDIA':
+        return 'Parcel contains unsupported media bytes.';
+      case 'CHECKSUM_MISMATCH':
+      case 'SIZE_MISMATCH':
+        return 'Parcel media failed integrity checks.';
+      case 'TOO_MANY_ENTRIES':
+        return 'Parcel contains too many items.';
+    }
+  }
+  return err instanceof Error ? err.message : 'Media operation failed.';
+}
+
 export interface RelinkNavigationPayload {
   qrPayload: string;
   inviteExpiresAt: number;
@@ -76,6 +112,8 @@ export default function SettingsScreen({
     ledger50k: boolean;
   }>({ count: 0, warn20k: false, ledger50k: false });
   const [password, setPassword] = useState('');
+  const [parcelPassphrase, setParcelPassphrase] = useState('');
+  const [exportOpen, setExportOpen] = useState(false);
   const [confirm, setConfirm] = useState<'reclaim' | 'clear' | 'relink' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +123,10 @@ export default function SettingsScreen({
   const [presetTitle, setPresetTitle] = useState('');
   const [presetMoods, setPresetMoods] = useState<MoodTag[]>([]);
   const { colors, fonts } = useTheme();
-  const styles = useMemo(() => makeStyles(colors, fonts.heading), [colors, fonts.heading]);
+  const styles = useMemo(
+    () => makeStyles(colors, fonts.heading, fonts.body),
+    [colors, fonts.heading, fonts.body]
+  );
 
   useEffect(() => runtime.subscribe(setSnap), []);
 
@@ -188,6 +229,75 @@ export default function SettingsScreen({
     });
   };
 
+  const onSealParcel = async () => {
+    setError(null);
+    setStatus(null);
+    if (parcelPassphrase.length < 10) {
+      setError('Parcel password must be at least 10 characters.');
+      return;
+    }
+    const items = await runtime.getMediaItems();
+    if (items.length === 0) {
+      setStatus('No photos or videos to seal yet.');
+      return;
+    }
+    let targetDir: Directory;
+    try {
+      targetDir = await Directory.pickDirectoryAsync();
+    } catch {
+      setStatus('Export canceled.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const result = await runtime.exportMediaParcel('FULL_VAULT', parcelPassphrase);
+      const outFile = targetDir.createFile(result.fileName, 'application/octet-stream');
+      await outFile.write(result.bytes);
+      setStatus(
+        `Sealed ${result.itemCount} item${result.itemCount === 1 ? '' : 's'} into ${result.fileName} (${formatBytes(result.bytes.byteLength)}).`
+      );
+    } catch (err) {
+      setError(describeParcelError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onOpenParcel = async () => {
+    setError(null);
+    setStatus(null);
+    if (parcelPassphrase.length < 10) {
+      setError('Parcel password must be at least 10 characters.');
+      return;
+    }
+    let picked;
+    try {
+      picked = await File.pickFileAsync({ multipleFiles: false });
+    } catch {
+      setStatus('Import canceled.');
+      return;
+    }
+    if (picked.canceled || !picked.result) return;
+    setBusy(true);
+    try {
+      const bytes = await picked.result.bytes();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const res = await runtime.importMediaParcel(bytes, parcelPassphrase);
+      setStatus(
+        `Opened ${res.kind === 'SINGLE_KISS' ? 'kiss' : 'vault'} parcel: imported ${res.importedCount}, skipped ${res.skippedDuplicates} duplicate${res.skippedDuplicates === 1 ? '' : 's'}${
+          res.importedPresets > 0
+            ? `, restored ${res.importedPresets} mix preset${res.importedPresets === 1 ? '' : 's'}`
+            : ''
+        }.`
+      );
+    } catch (err) {
+      setError(describeParcelError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onRelink = async () => {
     setConfirm(null);
     await run('relink', async () => {
@@ -222,32 +332,24 @@ export default function SettingsScreen({
     });
   };
 
-  const ratio = warnBytes > 0 ? Math.min(1, audioBytes / warnBytes) : 0;
-
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
       <Text style={styles.brand}>{BRAND.displayName}</Text>
       <Text style={styles.title}>{STRINGS.navSettings}</Text>
 
       <SurfaceCard style={styles.card}>
-        <Text style={styles.cardTitle}>Audio storage</Text>
-        <Text style={styles.meterValue}>
-          {formatBytes(audioBytes)}{' '}
-          <Text style={styles.meterMuted}>of {formatBytes(warnBytes)} soft limit</Text>
-        </Text>
-        <View style={styles.meterTrack}>
-          <View
-            style={[
-              styles.meterFill,
-              { width: `${Math.round(ratio * 100)}%` },
-              ratio > 0.9 && styles.meterFillHigh,
-            ]}
-          />
-        </View>
-        <Text style={styles.caption}>
-          Only your app-private audio clips are counted. Clips stay on this phone until you delete
-          them or opt in to reclaiming older audio.
-        </Text>
+        <Pressable
+          style={styles.exportRow}
+          onPress={() => setExportOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Export / Backup"
+        >
+          <View style={styles.exportMeta}>
+            <Text style={styles.cardTitle}>Export / Backup</Text>
+            <Text style={styles.caption}>Backup, parcels, and storage controls</Text>
+          </View>
+          <Text style={styles.exportChevron}>›</Text>
+        </Pressable>
       </SurfaceCard>
 
       {BRAND.features.keepsakeV11 && (
@@ -293,6 +395,16 @@ export default function SettingsScreen({
             </Pressable>
           </View>
           <View style={styles.row}>
+            <Text style={styles.rowLabel}>Gentle haptics</Text>
+            <Pressable
+              onPress={() => void updatePrefs({ hapticsEnabled: !prefs.hapticsEnabled })}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: prefs.hapticsEnabled }}
+            >
+              <Text style={styles.toggleValue}>{prefs.hapticsEnabled ? 'On' : 'Off'}</Text>
+            </Pressable>
+          </View>
+          <View style={styles.row}>
             <Text style={styles.rowLabel}>Bedside Dim</Text>
             <Pressable
               onPress={() => void updatePrefs({ bedsideDim: !prefs.bedsideDim })}
@@ -304,7 +416,8 @@ export default function SettingsScreen({
           </View>
           <Text style={styles.caption}>
             Bedside Dim applies to the Sleep Audio Queue only. Shake-to-Play plays an unlocked
-            favorite and is disabled while the app is backgrounded or app lock is active.
+            favorite and is disabled while the app is backgrounded, app lock is active, or the
+            Moments camera is open. Gentle haptics can be turned off here at any time.
           </Text>
 
           <Text style={styles.subTitle}>Mix presets</Text>
@@ -416,99 +529,179 @@ export default function SettingsScreen({
         </Text>
       </SurfaceCard>
 
-      <SurfaceCard style={styles.card}>
-        <Text style={styles.cardTitle}>Encrypted backup</Text>
-        <Text style={styles.caption}>
-          Password must be at least 10 characters. Backups are encrypted with AES-256-GCM and
-          PBKDF2-HMAC-SHA256 (600,000 iterations).
-        </Text>
-        <TextInput
-          style={styles.input}
-          value={password}
-          onChangeText={setPassword}
-          placeholder="Backup password"
-          placeholderTextColor={colors.textMuted}
-          secureTextEntry
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-        <View style={styles.buttonRow}>
-          <Pressable style={[styles.button, styles.flex]} onPress={() => void onExport()} disabled={busy}>
-            <Text style={styles.buttonText}>Export .arshbak</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.button, styles.secondary, styles.flex]}
-            onPress={() => void onRestore()}
-            disabled={busy}
-          >
-            <Text style={styles.buttonText}>Restore .arshbak</Text>
-          </Pressable>
+      <Modal
+        visible={exportOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setExportOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <ScrollView contentContainerStyle={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.cardTitle}>Export / Backup</Text>
+                <Pressable
+                  style={[styles.button, styles.secondary, styles.modalClose]}
+                  onPress={() => setExportOpen(false)}
+                  accessibilityLabel="Close Export / Backup"
+                >
+                  <Text style={styles.buttonText}>Close</Text>
+                </Pressable>
+              </View>
+
+              <Text style={styles.caption}>
+                Storage used: {formatBytes(audioBytes)} of {formatBytes(warnBytes)} soft limit.
+                Only your app-private audio clips are counted.
+              </Text>
+
+              <Text style={styles.sectionTitle}>Encrypted backup</Text>
+              <Text style={styles.caption}>
+                Password must be at least 10 characters. Backups are encrypted with AES-256-GCM
+                and PBKDF2-HMAC-SHA256 (600,000 iterations).
+              </Text>
+              <TextInput
+                style={styles.input}
+                value={password}
+                onChangeText={setPassword}
+                placeholder="Backup password"
+                placeholderTextColor={colors.textMuted}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <View style={styles.buttonRow}>
+                <Pressable
+                  style={[styles.button, styles.flex]}
+                  onPress={() => void onExport()}
+                  disabled={busy}
+                >
+                  <Text style={styles.buttonText}>Export .arshbak</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.button, styles.secondary, styles.flex]}
+                  onPress={() => void onRestore()}
+                  disabled={busy}
+                >
+                  <Text style={styles.buttonText}>Restore .arshbak</Text>
+                </Pressable>
+              </View>
+
+              <Text style={styles.sectionTitle}>Encrypted parcel (ARSHK1)</Text>
+              <Text style={styles.caption}>
+                Move photos and videos between phones with a password of at least 10 characters.
+              </Text>
+              <TextInput
+                style={styles.input}
+                value={parcelPassphrase}
+                onChangeText={setParcelPassphrase}
+                placeholder="Parcel password (10+ characters)"
+                placeholderTextColor={colors.textMuted}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <View style={styles.buttonRow}>
+                <Pressable
+                  style={[styles.button, styles.flex]}
+                  onPress={() => void onSealParcel()}
+                  disabled={busy}
+                >
+                  <Text style={styles.buttonText}>Seal full vault</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.button, styles.secondary, styles.flex]}
+                  onPress={() => void onOpenParcel()}
+                  disabled={busy}
+                >
+                  <Text style={styles.buttonText}>Open parcel</Text>
+                </Pressable>
+              </View>
+
+              <Text style={styles.sectionTitle}>Storage maintenance</Text>
+              {confirm === 'reclaim' ? (
+                <>
+                  <Text style={styles.caption}>
+                    Reclaim audio files from clips older than 90 days? Clip metadata stays, and a
+                    surviving partner’s phone can still provide audio.
+                  </Text>
+                  <View style={styles.buttonRow}>
+                    <Pressable
+                      style={[styles.button, styles.danger, styles.flex]}
+                      onPress={() => void onConfirmReclaim()}
+                    >
+                      <Text style={styles.buttonText}>Confirm reclaim</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.button, styles.secondary, styles.flex]}
+                      onPress={() => setConfirm(null)}
+                    >
+                      <Text style={styles.buttonText}>Cancel</Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : (
+                <Pressable
+                  style={styles.button}
+                  onPress={() => setConfirm('reclaim')}
+                  disabled={busy}
+                >
+                  <Text style={styles.buttonText}>Reclaim audio older than 90 days (opt-in)</Text>
+                </Pressable>
+              )}
+
+              {confirm === 'clear' ? (
+                <>
+                  <Text style={styles.caption}>
+                    Clear all clips and local audio from this phone? Pairing stays active, but
+                    unbacked clips may be gone unless your partner still has them.
+                  </Text>
+                  <View style={styles.buttonRow}>
+                    <Pressable
+                      style={[styles.button, styles.danger, styles.flex]}
+                      onPress={() => void onConfirmClear()}
+                    >
+                      <Text style={styles.buttonText}>Confirm Clear Local Jar</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.button, styles.secondary, styles.flex]}
+                      onPress={() => setConfirm(null)}
+                    >
+                      <Text style={styles.buttonText}>Cancel</Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : (
+                <Pressable
+                  style={[styles.button, styles.secondary]}
+                  onPress={() => setConfirm('clear')}
+                  disabled={busy}
+                >
+                  <Text style={styles.buttonText}>Clear Local Jar (keeps pairing)</Text>
+                </Pressable>
+              )}
+
+              {busy && <ActivityIndicator color={colors.accent} style={styles.spinner} />}
+              {error ? <Text style={styles.error}>{error}</Text> : null}
+              {status ? <Text style={styles.status}>{status}</Text> : null}
+
+              {tombstones.warn20k && (
+                <View style={styles.notice}>
+                  <Text style={styles.noticeText}>
+                    Deletion ledger has {tombstones.count.toLocaleString()} entries
+                    {tombstones.ledger50k
+                      ? ' and will be split into a compacted ledger in the next backup export.'
+                      : ' (~1 MB SQLite). This is informational only.'}
+                  </Text>
+                </View>
+              )}
+            </ScrollView>
+          </View>
         </View>
-      </SurfaceCard>
-
-      <SurfaceCard style={styles.card}>
-        <Text style={styles.cardTitle}>Storage maintenance</Text>
-        {confirm === 'reclaim' ? (
-          <>
-            <Text style={styles.caption}>
-              Reclaim audio files from clips older than 90 days? Clip metadata stays, and a
-              surviving partner’s phone can still provide audio.
-            </Text>
-            <View style={styles.buttonRow}>
-              <Pressable style={[styles.button, styles.danger, styles.flex]} onPress={() => void onConfirmReclaim()}>
-                <Text style={styles.buttonText}>Confirm reclaim</Text>
-              </Pressable>
-              <Pressable style={[styles.button, styles.secondary, styles.flex]} onPress={() => setConfirm(null)}>
-                <Text style={styles.buttonText}>Cancel</Text>
-              </Pressable>
-            </View>
-          </>
-        ) : (
-          <Pressable style={styles.button} onPress={() => setConfirm('reclaim')} disabled={busy}>
-            <Text style={styles.buttonText}>Reclaim audio older than 90 days (opt-in)</Text>
-          </Pressable>
-        )}
-
-        {confirm === 'clear' ? (
-          <>
-            <Text style={styles.caption}>
-              Clear all clips and local audio from this phone? Pairing stays active, but unbacked
-              clips may be gone unless your partner still has them.
-            </Text>
-            <View style={styles.buttonRow}>
-              <Pressable style={[styles.button, styles.danger, styles.flex]} onPress={() => void onConfirmClear()}>
-                <Text style={styles.buttonText}>Confirm Clear Local Jar</Text>
-              </Pressable>
-              <Pressable style={[styles.button, styles.secondary, styles.flex]} onPress={() => setConfirm(null)}>
-                <Text style={styles.buttonText}>Cancel</Text>
-              </Pressable>
-            </View>
-          </>
-        ) : (
-          <Pressable
-            style={[styles.button, styles.secondary]}
-            onPress={() => setConfirm('clear')}
-            disabled={busy}
-          >
-            <Text style={styles.buttonText}>Clear Local Jar (keeps pairing)</Text>
-          </Pressable>
-        )}
-      </SurfaceCard>
+      </Modal>
 
       {busy && <ActivityIndicator color={colors.accent} style={styles.spinner} />}
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {status ? <Text style={styles.status}>{status}</Text> : null}
-
-      {tombstones.warn20k && (
-        <View style={styles.notice}>
-          <Text style={styles.noticeText}>
-            Deletion ledger has {tombstones.count.toLocaleString()} entries
-            {tombstones.ledger50k
-              ? ' and will be split into a compacted ledger in the next backup export.'
-              : ' (~1 MB SQLite). This is informational only.'}
-          </Text>
-        </View>
-      )}
 
       <Pressable
         style={styles.refresh}
@@ -523,7 +716,7 @@ export default function SettingsScreen({
   );
 }
 
-const makeStyles = (colors: Palette, headingFont?: string) =>
+const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.bg },
     content: { paddingHorizontal: 22, paddingTop: 34, paddingBottom: 44 },
@@ -544,7 +737,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     },
     card: {
       backgroundColor: colors.surface,
-      borderRadius: 18,
+      borderRadius: radii.card,
       padding: 18,
       borderWidth: 1,
       borderColor: colors.border,
@@ -568,15 +761,15 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     },
     meterFill: { height: '100%', backgroundColor: colors.accent },
     meterFillHigh: { backgroundColor: colors.danger },
-    caption: { color: colors.textSecondary, fontSize: 13, lineHeight: 19 },
+    caption: { color: colors.textSecondary, fontSize: 13, lineHeight: 19, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
-    rowLabel: { color: colors.textSecondary, fontSize: 14, flexShrink: 1 },
-    rowValue: { color: colors.textPrimary, fontSize: 14, fontWeight: '600' },
-    toggleValue: { color: colors.accent, fontSize: 14, fontWeight: '700' },
+    rowLabel: { color: colors.textSecondary, fontSize: 14, flexShrink: 1, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    rowValue: { color: colors.textPrimary, fontSize: 14, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    toggleValue: { color: colors.accent, fontSize: 14, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     input: {
       borderColor: colors.border,
       borderWidth: 1,
-      borderRadius: 10,
+      borderRadius: radii.input,
       color: colors.textPrimary,
       backgroundColor: colors.surfaceRaised,
       paddingHorizontal: 12,
@@ -605,7 +798,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     deleteAction: { color: colors.danger, fontSize: 13, fontWeight: '600' },
     button: {
       backgroundColor: colors.accent,
-      borderRadius: 10,
+      borderRadius: radii.button,
       paddingVertical: 12,
       paddingHorizontal: 14,
       alignItems: 'center',
@@ -619,6 +812,7 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       fontSize: 14,
       fontWeight: '600',
       textAlign: 'center',
+      ...(bodyFont ? { fontFamily: bodyFont } : {}),
     },
     spinner: { marginVertical: 8 },
     error: { color: colors.danger, fontSize: 13, marginBottom: 10 },
@@ -631,5 +825,36 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
     },
     noticeText: { color: colors.warning, fontSize: 13, lineHeight: 18 },
     refresh: { alignSelf: 'center', paddingVertical: 10, paddingHorizontal: 16 },
-    refreshText: { color: colors.accent, fontSize: 14, fontWeight: '600' },
+    refreshText: { color: colors.accent, fontSize: 14, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    exportRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    exportMeta: { flex: 1, gap: 4 },
+    exportChevron: { color: colors.accent, fontSize: 24, fontWeight: '600' },
+    sectionTitle: {
+      color: colors.textPrimary,
+      fontSize: 14,
+      fontWeight: '700',
+      marginTop: 8,
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    modalOverlay: {
+      flex: 1,
+      backgroundColor: 'rgba(0,0,0,0.45)',
+      justifyContent: 'flex-end',
+    },
+    modalSheet: {
+      backgroundColor: colors.bg,
+      borderTopLeftRadius: radii.card,
+      borderTopRightRadius: radii.card,
+      maxHeight: '90%',
+      borderTopWidth: 1,
+      borderColor: colors.border,
+    },
+    modalContent: { padding: 20, gap: 10, paddingBottom: 36 },
+    modalHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+    },
+    modalClose: { paddingVertical: 8, paddingHorizontal: 14 },
   });

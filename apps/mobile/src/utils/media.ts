@@ -7,6 +7,10 @@ import {
   MAX_MEDIA_DURATION_MS,
   MAX_MEDIA_FILE_BYTES,
   MAX_MEDIA_NOTE_CHARS,
+  MAX_PHOTO_INSTANT_BYTES,
+  MAX_VIDEO_INSTANT_BYTES,
+  VIDEO_INSTANT_MAX_MS,
+  VIDEO_INSTANT_MIN_MS,
   type CanonicalMediaExtension,
   type MediaExtension,
   type MediaType,
@@ -234,4 +238,76 @@ export function validateMediaImport(
     : 0;
   const note = String(opts.note ?? '').trim().slice(0, MAX_MEDIA_NOTE_CHARS);
   return { extension: sniffed, mediaType: mediaTypeForExtension(sniffed), durationMs, note };
+}
+
+/**
+ * Strict validator for camera-captured photo instants. Unlike generic local
+ * imports, a photo instant must be a canonical JPEG (FF D8 FF) within the
+ * 8 MiB transfer ceiling; PNG/WebP/video bytes are rejected before transfer.
+ */
+export function validatePhotoInstantBytes(
+  bytes: Uint8Array,
+  opts: { note?: string; createdAtMs?: number } = {}
+): { extension: 'jpg'; mediaType: 'photo'; durationMs: 0; note: string } {
+  if (!bytes || bytes.byteLength < 1) throw new Error('EMPTY_MEDIA_FILE');
+  if (bytes.byteLength > MAX_PHOTO_INSTANT_BYTES) throw new Error('PHOTO_INSTANT_TOO_LARGE');
+  const validated = validateMediaImport(bytes, {
+    declaredFileName: 'photo.jpg',
+    declaredMimeType: 'image/jpeg',
+    durationMs: 0,
+    note: opts.note,
+    createdAtMs: opts.createdAtMs,
+  });
+  if (validated.extension !== 'jpg' || validated.mediaType !== 'photo') {
+    throw new Error('PHOTO_INSTANT_MUST_BE_JPEG');
+  }
+  return {
+    extension: 'jpg',
+    mediaType: 'photo',
+    durationMs: 0,
+    note: validated.note,
+  };
+}
+
+
+/**
+ * Strict validator for camera-recorded video Moments. MP4 only (ISO BMFF
+ * `ftyp` magic at offset 4), 1.0–30.0 s, bounded by the existing 50 MiB vault
+ * cap. Any declared extension/MIME must agree with the sniffed container.
+ */
+export function validateVideoInstantBytes(
+  bytes: Uint8Array,
+  opts: { durationMs: number; isMuted?: boolean; note?: string; createdAtMs?: number }
+): { extension: 'mp4'; mediaType: 'video'; durationMs: number; note: string; isMuted: boolean } {
+  if (!bytes || bytes.byteLength < 1) throw new Error('EMPTY_MEDIA_FILE');
+  if (bytes.byteLength > MAX_VIDEO_INSTANT_BYTES) throw new Error('VIDEO_INSTANT_TOO_LARGE');
+  const rawDuration = opts.durationMs;
+  if (!Number.isFinite(rawDuration) || rawDuration < VIDEO_INSTANT_MIN_MS) {
+    throw new Error('VIDEO_INSTANT_TOO_SHORT');
+  }
+  if (rawDuration > VIDEO_INSTANT_MAX_MS) {
+    throw new Error('VIDEO_INSTANT_TOO_LONG');
+  }
+  const durationMs = Math.trunc(rawDuration);
+  // Sniff the container before generic import validation so non-MP4 bytes get
+  // the dedicated video-moment error (and never a misleading MIME mismatch).
+  const sniffed = sniffMediaExtension(bytes);
+  if (sniffed !== 'mp4') throw new Error('VIDEO_INSTANT_MUST_BE_MP4');
+  const validated = validateMediaImport(bytes, {
+    declaredFileName: 'video.mp4',
+    declaredMimeType: 'video/mp4',
+    durationMs,
+    note: opts.note,
+    createdAtMs: opts.createdAtMs,
+  });
+  if (validated.extension !== 'mp4' || validated.mediaType !== 'video') {
+    throw new Error('VIDEO_INSTANT_MUST_BE_MP4');
+  }
+  return {
+    extension: 'mp4',
+    mediaType: 'video',
+    durationMs,
+    note: validated.note,
+    isMuted: opts.isMuted === true,
+  };
 }

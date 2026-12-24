@@ -17,6 +17,10 @@ const settingsPath = path.join(
 if (!fs.existsSync(settingsPath)) return;
 
 const original = fs.readFileSync(settingsPath, 'utf8');
+// Re-running postinstall after a successful patch must be a no-op. Without
+// this guard the marker comment itself (which names the removed plugin)
+// triggers the failure check below.
+if (original.includes('foojay-resolver-convention removed by')) return;
 const patched = original.replace(
   /^plugins \{ id\("org\.gradle\.toolchains\.foojay-resolver-convention"\)\.version\("[^"]+"\) \}\r?\n/m,
   '// foojay-resolver-convention removed by scripts/patch-react-native-gradle-plugin.js\n'

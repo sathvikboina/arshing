@@ -1,6 +1,8 @@
 // Local SQLite schema + data access (spec §3.2, §7, §8, §9) — WAL,
-// foreign_keys ON, user_version = 3, 6 tables (v1 + Phase 2 keepsake
-// migration + Phase 3 local media vault). couple_profile + clips prefix are
+// foreign_keys ON, user_version = 6, 7 tables (v1 + Phase 2 keepsake
+// migration + Phase 3 local media vault + Phase 3.1 photo/video moment sync
+// state + delete-for-both media tombstones).
+// couple_profile + clips prefix are
 // verbatim from the spec; the clips tail and tables 3–4 are reconstructed from
 // §7–§9 & §17.1 (the PDF truncates table 2) and marked RECONSTRUCTED.
 //
@@ -11,12 +13,14 @@ import type {
   ClipDirection,
   ClipMetaFrame,
   ClipRow,
+  MediaSyncState,
   MediaType,
   MoodTag,
   PairingVerificationState,
   SharedClipMetadata,
   TimeOfDayTag,
 } from '../types/models';
+import { MEDIA_SYNC_STATES } from '../types/models';
 import {
   MAX_AUDIO_FILE_BYTES,
   MAX_MEDIA_DURATION_MS,
@@ -42,7 +46,7 @@ import {
 } from '../utils/media';
 import { ensureDir, DIR_NAMES, type FileStore } from './fs';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 6;
 
 export interface SchemaMigration {
   version: number;
@@ -109,6 +113,42 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
         ON media_items (created_at_ms DESC, id ASC);
     `,
   },
+  {
+    version: 4,
+    sql: `
+      -- Phase 3.1 photo instants: only explicitly queued photo rows enter the
+      -- existing WebRTC chunk transfer. Videos/local photos stay local_only.
+      ALTER TABLE media_items ADD COLUMN sync_state TEXT NOT NULL DEFAULT 'local_only'
+        CHECK (sync_state IN ('local_only', 'queued', 'sending', 'delivered', 'failed'));
+      ALTER TABLE media_items ADD COLUMN sent_at INTEGER;
+      ALTER TABLE media_items ADD COLUMN received_at INTEGER;
+      ALTER TABLE media_items ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0
+        CHECK (attempt_count >= 0);
+      ALTER TABLE media_items ADD COLUMN next_retry_at INTEGER;
+      ALTER TABLE media_items ADD COLUMN last_error TEXT;
+      CREATE INDEX IF NOT EXISTS idx_media_items_sync
+        ON media_items (sync_state, next_retry_at, created_at_ms);
+    `,
+  },
+  {
+    version: 5,
+    sql: `
+      -- Phase 3.1 Moments: remember whether a video moment was recorded muted.
+      ALTER TABLE media_items ADD COLUMN is_muted INTEGER NOT NULL DEFAULT 0
+        CHECK (is_muted IN (0, 1));
+    `,
+  },
+  {
+    version: 6,
+    sql: `
+      -- Delete-for-both Moments tombstones. Forward-only ledger kept separate
+      -- from clips/backup/parcel formats; blocks delayed or duplicate chunks.
+      CREATE TABLE IF NOT EXISTS deleted_media_ids (
+        id TEXT PRIMARY KEY,
+        deleted_at INTEGER NOT NULL
+      );
+    `,
+  },
 ];
 
 export interface MediaItemRow {
@@ -126,6 +166,14 @@ export interface MediaItemRow {
   is_clip_locked: 0 | 1;
   created_at_ms: number;
   imported_at_ms: number;
+  // Phase 3.1 (schema v4) photo instant delivery state.
+  sync_state: MediaSyncState;
+  sent_at: number | null;
+  received_at: number | null;
+  attempt_count: number;
+  next_retry_at: number | null;
+  last_error: string | null;
+  is_muted: 0 | 1;
 }
 
 export interface InsertMediaItemInput {
@@ -143,6 +191,37 @@ export interface InsertMediaItemInput {
   isClipLocked?: boolean;
   createdAtMs: number;
   importedAtMs?: number;
+  syncState?: MediaSyncState;
+  sentAt?: number | null;
+  receivedAt?: number | null;
+  isMuted?: boolean;
+  /** Earliest time this row may be picked up by the outbound queue. */
+  nextRetryAt?: number | null;
+}
+
+export interface CommitReceivedPhotoInstantInput {
+  id: string;
+  checksumSha256: string;
+  fileSizeBytes: number;
+  note: string;
+  moodTag: MoodTag;
+  timeOfDayTag: TimeOfDayTag;
+  createdAtMs: number;
+  receivedAt: number;
+}
+
+export interface CommitReceivedMediaInstantInput {
+  id: string;
+  mediaType: MediaType;
+  durationMs: number;
+  isMuted?: boolean;
+  checksumSha256: string;
+  fileSizeBytes: number;
+  note: string;
+  moodTag: MoodTag;
+  timeOfDayTag: TimeOfDayTag;
+  createdAtMs: number;
+  receivedAt: number;
 }
 
 export interface UpdateMediaItemMetadataInput {
@@ -362,6 +441,7 @@ export interface ArshDbApi {
   getAllClips(): Promise<ClipRow[]>;
   getAllClipIdsAndPresentState(): Promise<Array<{ id: string; audio_state: string }>>;
   isTombstoned(id: string): Promise<boolean>;
+  getClipTombstones(): Promise<Array<{ id: string; deleted_at: number }>>;
   getNextQueuedLiveClip(now: number): Promise<ClipRow | null>;
   markSending(id: string): Promise<void>;
   markMissingFile(id: string): Promise<void>;
@@ -376,7 +456,7 @@ export interface ArshDbApi {
   resetSendingToQueued(): Promise<void>;
   markClipAudioMissing(id: string): Promise<void>;
   markClipAudioPresentFromRelink(id: string, localUri: string): Promise<void>;
-  commitReceivedClip(input: CommitReceivedClipInput): Promise<void>;
+  commitReceivedClip(input: CommitReceivedClipInput): Promise<boolean>;
   deleteClipLocally(id: string, now: number): Promise<void>;
   insertRecordedClip(input: InsertRecordedClipInput): Promise<void>;
   setFavorite(id: string, favorite: boolean): Promise<void>;
@@ -399,7 +479,26 @@ export interface ArshDbApi {
     patch: UpdateMediaItemMetadataInput
   ): Promise<MediaItemRow | null>;
   deleteMediaItem(id: string, fs: FileStore): Promise<boolean>;
+  isMediaTombstoned(id: string): Promise<boolean>;
+  getMediaTombstones(): Promise<Array<{ id: string; deleted_at: number }>>;
+  /** Single SQLite tx: remove media row + insert media tombstone, then unlink local file. */
+  deleteMediaItemWithTombstone(id: string, now: number, fs: FileStore): Promise<boolean>;
   getMediaStorageBytes(): Promise<number>;
+  // Phase 3.1 photo instant queue/delivery (media_items only; never manifest_gen)
+  getNextQueuedPhotoInstant(now: number): Promise<MediaItemRow | null>;
+  markMediaSending(id: string): Promise<void>;
+  markMediaDeliveredIfSent(id: string, sentAt: number): Promise<void>;
+  scheduleMediaRetryOrFail(
+    id: string,
+    reason: string,
+    retryable: boolean,
+    fixedBackoffMs?: number,
+    now?: number
+  ): Promise<void>;
+  resetMediaSendingToQueued(): Promise<void>;
+  retryMediaItemManually(id: string): Promise<void>;
+  commitReceivedPhotoInstant(input: CommitReceivedPhotoInstantInput): Promise<boolean>;
+  commitReceivedMediaInstant(input: CommitReceivedMediaInstantInput): Promise<boolean>;
 
   // manifest
   readManifestSnapshot(): Promise<{ manifestGen: number; clips: ClipRow[] }>;
@@ -606,6 +705,12 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
       return row !== null;
     },
 
+    async getClipTombstones() {
+      return db.getAllAsync<{ id: string; deleted_at: number }>(
+        'SELECT id, deleted_at FROM deleted_clip_ids ORDER BY deleted_at ASC, id ASC'
+      );
+    },
+
     async getNextQueuedLiveClip(now) {
       return db.getFirstAsync<ClipRow>(
         `SELECT * FROM clips
@@ -690,6 +795,8 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
 
     async resetSendingToQueued() {
       await db.runAsync("UPDATE clips SET transfer_state = 'queued' WHERE transfer_state = 'sending'");
+      // Photo instants use the same cooperative teardown helper.
+      await db.runAsync("UPDATE media_items SET sync_state = 'queued' WHERE sync_state = 'sending'");
     },
 
     async markClipAudioMissing(id) {
@@ -713,7 +820,17 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
 
     async commitReceivedClip(input) {
       const { meta, expectedLocalDirection, localUri, receivedAt } = input;
+      let committed = true;
       await db.withExclusiveTransactionAsync(async (txn) => {
+        const tomb = await txn.getFirstAsync<{ id: string }>(
+          'SELECT id FROM deleted_clip_ids WHERE id = ?',
+          meta.id
+        );
+        if (tomb) {
+          // Delete-for-both tombstone wins over an in-flight or late audio commit.
+          committed = false;
+          return;
+        }
         const existing = await txn.getFirstAsync<ClipRow>(
           'SELECT * FROM clips WHERE id = ?',
           meta.id
@@ -765,6 +882,7 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
         }
         await txn.runAsync('UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1');
       });
+      return committed;
     },
 
     async deleteClipLocally(id, now) {
@@ -954,12 +1072,31 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
       const note = String(input.note ?? '').trim().slice(0, 120);
       const moodTag = normalizeMoodTag(input.moodTag);
       const timeOfDayTag = normalizeTimeOfDayTag(input.timeOfDayTag, createdAtMs);
+      const syncState: MediaSyncState = input.syncState ?? 'local_only';
+      if (!(MEDIA_SYNC_STATES as readonly string[]).includes(syncState)) {
+        throw new Error('INVALID_MEDIA_SYNC_STATE');
+      }
+      const sentAt = input.sentAt === undefined || input.sentAt === null ? null : Math.trunc(input.sentAt);
+      const receivedAt =
+        input.receivedAt === undefined || input.receivedAt === null ? null : Math.trunc(input.receivedAt);
+      if (sentAt !== null && !Number.isFinite(sentAt)) throw new Error('INVALID_MEDIA_TIMESTAMP');
+      if (receivedAt !== null && !Number.isFinite(receivedAt)) {
+        throw new Error('INVALID_MEDIA_TIMESTAMP');
+      }
+      const nextRetryAt =
+        input.nextRetryAt === undefined || input.nextRetryAt === null
+          ? null
+          : Math.trunc(input.nextRetryAt);
+      if (nextRetryAt !== null && !Number.isFinite(nextRetryAt)) {
+        throw new Error('INVALID_MEDIA_TIMESTAMP');
+      }
       await db.runAsync(
         `INSERT INTO media_items (
            id, media_type, direction, file_name, file_size_bytes, checksum_sha256,
            duration_ms, note, mood_tag, time_of_day_tag, is_favorite, is_clip_locked,
-           created_at_ms, imported_at_ms
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           created_at_ms, imported_at_ms, sync_state, sent_at, received_at, is_muted,
+           next_retry_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         input.mediaType,
         input.direction,
@@ -973,7 +1110,12 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
         input.isFavorite ? 1 : 0,
         input.isClipLocked ? 1 : 0,
         createdAtMs,
-        importedAtMs
+        importedAtMs,
+        syncState,
+        sentAt,
+        receivedAt,
+        input.isMuted ? 1 : 0,
+        nextRetryAt
       );
       const row = await db.getFirstAsync<MediaItemRow>(
         'SELECT * FROM media_items WHERE id = ?',
@@ -1034,11 +1176,245 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
       return true;
     },
 
+    async isMediaTombstoned(rawId) {
+      const id = String(rawId).toLowerCase();
+      const row = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM deleted_media_ids WHERE id = ?',
+        id
+      );
+      return row !== null;
+    },
+
+    async getMediaTombstones() {
+      return db.getAllAsync<{ id: string; deleted_at: number }>(
+        'SELECT id, deleted_at FROM deleted_media_ids ORDER BY deleted_at ASC, id ASC'
+      );
+    },
+
+    async deleteMediaItemWithTombstone(rawId, now, fs) {
+      const id = String(rawId).toLowerCase();
+      if (!isSafeUuidV4(id)) return false;
+      const row = await db.getFirstAsync<MediaItemRow>(
+        'SELECT * FROM media_items WHERE id = ?',
+        id
+      );
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        await txn.runAsync('DELETE FROM media_items WHERE id = ?', id);
+        await txn.runAsync(
+          'INSERT OR REPLACE INTO deleted_media_ids (id, deleted_at) VALUES (?, ?)',
+          id,
+          Math.trunc(now)
+        );
+      });
+      const names =
+        row && isValidMediaFileName(row.file_name, row.id)
+          ? [row.file_name]
+          : [`kiss_${id}.jpg`, `kiss_${id}.mp4`];
+      for (const name of names) {
+        try {
+          await fs.deleteIfExists(MEDIA_DIR_NAME, name);
+        } catch {
+          // Best-effort cleanup; tombstone already blocks resurrection.
+        }
+      }
+      return row !== null;
+    },
+
     async getMediaStorageBytes() {
       const row = await db.getFirstAsync<{ total: number }>(
         'SELECT COALESCE(SUM(file_size_bytes), 0) AS total FROM media_items'
       );
       return row?.total ?? 0;
+    },
+
+    async getNextQueuedPhotoInstant(now) {
+      return db.getFirstAsync<MediaItemRow>(
+        `SELECT * FROM media_items
+         WHERE media_type IN ('photo', 'video') AND direction = 'sent' AND sync_state = 'queued'
+           AND (next_retry_at IS NULL OR next_retry_at <= ?)
+         ORDER BY created_at_ms ASC, id ASC
+         LIMIT 1`,
+        now
+      );
+    },
+
+    async markMediaSending(id) {
+      await db.runAsync(
+        `UPDATE media_items SET sync_state = 'sending'
+         WHERE id = ? AND media_type IN ('photo', 'video') AND direction = 'sent' AND sync_state = 'queued'`,
+        id
+      );
+    },
+
+    async markMediaDeliveredIfSent(id, sentAt) {
+      await db.runAsync(
+        `UPDATE media_items
+         SET sync_state = 'delivered', sent_at = ?, next_retry_at = NULL, last_error = NULL
+         WHERE id = ? AND direction = 'sent' AND sync_state != 'delivered'`,
+        sentAt,
+        id
+      );
+    },
+
+    async scheduleMediaRetryOrFail(id, reason, retryable, fixedBackoffMs, now = Date.now()) {
+      const row = await db.getFirstAsync<MediaItemRow>(
+        'SELECT * FROM media_items WHERE id = ?',
+        id
+      );
+      if (!row) return;
+      const attempts = row.attempt_count + 1;
+      if (!retryable) {
+        await db.runAsync(
+          `UPDATE media_items
+           SET sync_state = 'failed', attempt_count = ?, next_retry_at = NULL, last_error = ?
+           WHERE id = ?`,
+          attempts,
+          reason,
+          id
+        );
+        return;
+      }
+      if (fixedBackoffMs !== undefined) {
+        // Pause (e.g. STORAGE_FULL): back off without consuming an attempt.
+        await db.runAsync(
+          `UPDATE media_items SET sync_state = 'queued', next_retry_at = ?, last_error = ?
+           WHERE id = ?`,
+          now + fixedBackoffMs,
+          reason,
+          id
+        );
+        return;
+      }
+      if (attempts >= MAX_SEND_ATTEMPTS) {
+        await db.runAsync(
+          `UPDATE media_items
+           SET sync_state = 'failed', attempt_count = ?, next_retry_at = NULL, last_error = ?
+           WHERE id = ?`,
+          attempts,
+          reason,
+          id
+        );
+        return;
+      }
+      const backoff = RETRY_BACKOFF_MS[Math.min(attempts - 1, RETRY_BACKOFF_MS.length - 1)];
+      await db.runAsync(
+        `UPDATE media_items
+         SET sync_state = 'queued', attempt_count = ?, next_retry_at = ?, last_error = ?
+         WHERE id = ?`,
+        attempts,
+        now + backoff,
+        reason,
+        id
+      );
+    },
+
+    async resetMediaSendingToQueued() {
+      await db.runAsync(
+        "UPDATE media_items SET sync_state = 'queued' WHERE sync_state = 'sending'"
+      );
+    },
+
+    async retryMediaItemManually(id) {
+      await db.runAsync(
+        `UPDATE media_items
+         SET sync_state = 'queued', attempt_count = 0, next_retry_at = NULL, last_error = NULL
+         WHERE id = ? AND media_type IN ('photo', 'video') AND direction = 'sent' AND sync_state = 'failed'`,
+        id
+      );
+    },
+
+    async commitReceivedPhotoInstant(input) {
+      return api.commitReceivedMediaInstant({
+        ...input,
+        mediaType: 'photo',
+        durationMs: 0,
+        isMuted: false,
+      });
+    },
+
+    async commitReceivedMediaInstant(input) {
+      const id = String(input.id).toLowerCase();
+      if (!isSafeUuidV4(id)) throw new Error('INVALID_MEDIA_ID');
+      if (input.mediaType !== 'photo' && input.mediaType !== 'video') {
+        throw new Error('INVALID_MEDIA_TYPE');
+      }
+      const extension = input.mediaType === 'photo' ? 'jpg' : 'mp4';
+      const fileName = `kiss_${id}.${extension}`;
+      if (!isSha256Hex(input.checksumSha256)) throw new Error('INVALID_MEDIA_CHECKSUM');
+      const maxBytes =
+        input.mediaType === 'photo' ? MAX_MEDIA_FILE_BYTES : MAX_MEDIA_FILE_BYTES;
+      if (
+        !Number.isInteger(input.fileSizeBytes) ||
+        input.fileSizeBytes < 1 ||
+        input.fileSizeBytes > maxBytes
+      ) {
+        throw new Error('INVALID_MEDIA_SIZE');
+      }
+      if (!Number.isFinite(input.createdAtMs) || !Number.isFinite(input.receivedAt)) {
+        throw new Error('INVALID_MEDIA_TIMESTAMP');
+      }
+      const durationMs = input.mediaType === 'photo' ? 0 : Math.trunc(input.durationMs);
+      if (
+        !Number.isFinite(durationMs) ||
+        durationMs < 0 ||
+        durationMs > MAX_MEDIA_DURATION_MS
+      ) {
+        throw new Error('INVALID_MEDIA_DURATION');
+      }
+      const createdAtMs = Math.trunc(input.createdAtMs);
+      const receivedAt = Math.trunc(input.receivedAt);
+      const note = String(input.note ?? '').trim().slice(0, 120);
+      const moodTag = normalizeMoodTag(input.moodTag);
+      const timeOfDayTag = normalizeTimeOfDayTag(input.timeOfDayTag, createdAtMs);
+      const isMuted = input.isMuted === true ? 1 : 0;
+      let committed = true;
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        const tomb = await txn.getFirstAsync<{ id: string }>(
+          'SELECT id FROM deleted_media_ids WHERE id = ?',
+          id
+        );
+        if (tomb) {
+          // Delete-for-both tombstone wins over an in-flight or late chunk commit.
+          committed = false;
+          return;
+        }
+        const existing = await txn.getFirstAsync<MediaItemRow>(
+          'SELECT * FROM media_items WHERE id = ?',
+          id
+        );
+        if (existing) {
+          if (
+            existing.direction !== 'received' ||
+            existing.media_type !== input.mediaType ||
+            existing.checksum_sha256.toLowerCase() !== input.checksumSha256.toLowerCase()
+          ) {
+            throw new Error('MEDIA_ID_CONFLICT');
+          }
+          // Duplicate delivery: keep the existing row and its local edits.
+          return;
+        }
+        await txn.runAsync(
+          `INSERT INTO media_items (
+             id, media_type, direction, file_name, file_size_bytes, checksum_sha256,
+             duration_ms, note, mood_tag, time_of_day_tag, is_favorite, is_clip_locked,
+             created_at_ms, imported_at_ms, sync_state, sent_at, received_at, is_muted
+           ) VALUES (?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 'delivered', NULL, ?, ?)`,
+          id,
+          input.mediaType,
+          fileName,
+          input.fileSizeBytes,
+          input.checksumSha256.toLowerCase(),
+          durationMs,
+          note,
+          moodTag,
+          timeOfDayTag,
+          createdAtMs,
+          receivedAt,
+          receivedAt,
+          isMuted
+        );
+      });
+      return committed;
     },
 
     // ---------- manifest ----------
@@ -1260,6 +1636,7 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
         await txn.runAsync('DELETE FROM clips');
         await txn.runAsync('DELETE FROM media_items');
         await txn.runAsync('DELETE FROM deleted_clip_ids');
+        await txn.runAsync('DELETE FROM deleted_media_ids');
         await txn.runAsync(
           'UPDATE couple_profile SET manifest_gen = manifest_gen + 1, tombstone_gen = 0 WHERE id = 1'
         );

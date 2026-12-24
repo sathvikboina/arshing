@@ -59,6 +59,9 @@ import { fetchTurnCredentials } from './pairing';
 import { sendPushNudge } from './push';
 import { SignalingClient } from './signaling';
 import { TransferEngine, createTransferDb } from './transfer';
+import { MomentSendQueue, MOMENT_UNDO_WINDOW_MS } from './momentSendQueue';
+import { ArrivalHapticBatcher } from './arrivalFeedback';
+import { hapticNotificationSuccess } from '../utils/haptics';
 import { SyncSession, type IceServerConfig, type SignalBody } from './webrtc';
 
 export type ChannelState = 'connecting' | 'open' | 'closed' | 'failed';
@@ -74,8 +77,12 @@ export interface RuntimeSnapshot {
   syncAllowed: boolean;
   storageAlert: boolean;
   clipsVersion: number;
-  /** Local-only media vault revision; never triggers manifest sync. */
+  /** Local media vault revision; never triggers audio manifest sync. */
   mediaVersion: number;
+  /** Moments received since the user last opened the Moments section. */
+  unseenMediaCount: number;
+  /** Kisses (audio clips) received since the user last opened Kisses. */
+  unseenKissesCount: number;
   manifestGen: number;
   lastError: string | null;
 }
@@ -95,6 +102,11 @@ export class ArshRuntime {
   private initialized = false;
   private connecting = false;
   private manifestTimer: ReturnType<typeof setTimeout> | null = null;
+  private momentQueue: MomentSendQueue | null = null;
+  private readonly arrivalHaptics = new ArrivalHapticBatcher({
+    isForeground: () => AppState.currentState === 'active',
+    notify: () => hapticNotificationSuccess(),
+  });
   private listeners = new Set<Listener>();
   private state: RuntimeSnapshot = {
     ready: false,
@@ -108,6 +120,8 @@ export class ArshRuntime {
     storageAlert: false,
     clipsVersion: 0,
     mediaVersion: 0,
+    unseenMediaCount: 0,
+    unseenKissesCount: 0,
     manifestGen: 1,
     lastError: null,
   };
@@ -142,9 +156,29 @@ export class ArshRuntime {
       onCloseChannel: () => {
         this.teardownTransport();
       },
-      onClipCommitted: () => {
+      onClipCommitted: (_id, direction) => {
         this.bumpClips();
         this.scheduleManifestSync();
+        if (direction === 'received') {
+          this.emit({ unseenKissesCount: this.state.unseenKissesCount + 1 });
+          this.arrivalHaptics.notifyArrival();
+        }
+      },
+      onPhotoDelivered: () => {
+        // Moments stay out of clips/manifest_gen; refresh media UI only.
+        this.bumpMedia();
+      },
+      onPhotoReceived: () => {
+        this.bumpMedia();
+        this.emit({ unseenMediaCount: this.state.unseenMediaCount + 1 });
+        this.arrivalHaptics.notifyArrival();
+      },
+      onClipDeleted: () => {
+        this.bumpClips();
+        this.scheduleManifestSync();
+      },
+      onMediaDeleted: () => {
+        this.bumpMedia();
       },
     });
 
@@ -188,6 +222,14 @@ export class ArshRuntime {
     };
 
     await runColdStartRecovery(this.lifecycleDeps);
+
+    this.momentQueue = new MomentSendQueue({
+      dispatch: () => this.transfer.pumpOutbound().catch(() => undefined),
+      deleteMoment: async (id) => {
+        this.transfer.cancelPhotoOutbound(id);
+        return deleteMediaVaultItem(this.fs, this.db, id);
+      },
+    });
 
     const profile = await this.db.getCoupleProfile();
     const rawDemo = profile?.is_demo_mode === 1;
@@ -427,6 +469,8 @@ export class ArshRuntime {
       case 'ACK':
       case 'NACK':
       case 'CLIP_ABORT':
+      case 'DELETE_CLIP':
+      case 'DELETE_MOMENT':
         await this.transfer.handleControlFrame(frame);
         return;
       case 'MANIFEST_BEGIN':
@@ -662,6 +706,106 @@ export class ArshRuntime {
     return row;
   }
 
+  /**
+   * Phase 3.1 Moments: persist a photo/video capture as a queued Moment and
+   * dispatch it after the 3-second Undo grace window. Solo demo keeps it local.
+   */
+  async sendMoment(
+    bytes: Uint8Array,
+    opts: {
+      mediaType: 'photo' | 'video';
+      durationMs?: number;
+      isMuted?: boolean;
+      note?: string;
+      moodTag?: MoodTag;
+      timeOfDayTag?: TimeOfDayTag;
+    }
+  ): Promise<MediaItemRow> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    const queueForSend = !this.state.demoMode;
+    const isVideo = opts.mediaType === 'video';
+    const queuedAtMs = Date.now();
+    const sendAfterMs = queuedAtMs + MOMENT_UNDO_WINDOW_MS;
+    const row = await importLocalMediaBytes(this.fs, this.db, bytes, {
+      declaredFileName: isVideo ? 'moment.mp4' : 'moment.jpg',
+      declaredMimeType: isVideo ? 'video/mp4' : 'image/jpeg',
+      durationMs: isVideo ? opts.durationMs ?? 0 : 0,
+      isMuted: isVideo ? opts.isMuted === true : false,
+      note: opts.note,
+      moodTag: opts.moodTag,
+      timeOfDayTag: opts.timeOfDayTag,
+      createdAtMs: queuedAtMs,
+      queueForSend,
+      instantKind: isVideo ? 'video' : 'photo',
+      // Persist the grace window so any incidental pumpOutbound/channel-open
+      // before Undo expires cannot dispatch the Moment early; a process
+      // restart also respects the remaining window.
+      nextRetryAt: queueForSend ? sendAfterMs : null,
+    });
+    this.bumpMedia();
+    if (!this.momentQueue) {
+      this.momentQueue = new MomentSendQueue({
+        dispatch: () => this.transfer.pumpOutbound().catch(() => undefined),
+        deleteMoment: async (id) => {
+          this.transfer.cancelPhotoOutbound(id);
+          return deleteMediaVaultItem(this.fs, this.db, id);
+        },
+      });
+    }
+    this.momentQueue.schedule(row.id, MOMENT_UNDO_WINDOW_MS);
+    return row;
+  }
+
+  /** Backwards-compatible photo helper. */
+  async sendPhotoInstant(
+    bytes: Uint8Array,
+    opts: {
+      note?: string;
+      moodTag?: MoodTag;
+      timeOfDayTag?: TimeOfDayTag;
+    } = {}
+  ): Promise<MediaItemRow> {
+    return this.sendMoment(bytes, { ...opts, mediaType: 'photo' });
+  }
+
+  /** Backwards-compatible video helper. */
+  async sendVideoInstant(
+    bytes: Uint8Array,
+    opts: {
+      durationMs: number;
+      isMuted?: boolean;
+      note?: string;
+      moodTag?: MoodTag;
+      timeOfDayTag?: TimeOfDayTag;
+    }
+  ): Promise<MediaItemRow> {
+    return this.sendMoment(bytes, { ...opts, mediaType: 'video' });
+  }
+
+  /** Undo within the 3-second grace window: remove local row/file, no send. */
+  async undoSendMoment(id: string): Promise<boolean> {
+    if (!this.initialized || !isSafeUuidV4(id) || !this.momentQueue) return false;
+    const undone = await this.momentQueue.undo(id);
+    if (undone) this.bumpMedia();
+    return undone;
+  }
+
+  async retryMediaItem(id: string): Promise<boolean> {
+    if (!this.initialized || !isSafeUuidV4(id)) return false;
+    await this.db.retryMediaItemManually(id);
+    void this.transfer.pumpOutbound().catch(() => undefined);
+    this.bumpMedia();
+    return true;
+  }
+
+  markMediaSeen(): void {
+    if (this.state.unseenMediaCount > 0) this.emit({ unseenMediaCount: 0 });
+  }
+
+  markKissesSeen(): void {
+    if (this.state.unseenKissesCount > 0) this.emit({ unseenKissesCount: 0 });
+  }
+
   async updateMediaItem(
     id: string,
     patch: UpdateMediaItemMetadataInput
@@ -674,8 +818,11 @@ export class ArshRuntime {
 
   async deleteMediaItem(id: string): Promise<boolean> {
     if (!this.initialized || !isSafeUuidV4(id)) return false;
-    const deleted = await deleteMediaVaultItem(this.fs, this.db, id);
-    if (deleted) this.bumpMedia();
+    this.momentQueue?.cancel(id);
+    const deleted = await this.transfer.deleteMediaItem(id);
+    // Bump even if the row vanished concurrently: the tombstone still queues
+    // delete-for-both and any local file is cleaned.
+    this.bumpMedia();
     return deleted;
   }
 
@@ -737,6 +884,9 @@ export class ArshRuntime {
       clearTimeout(this.manifestTimer);
       this.manifestTimer = null;
     }
+    this.momentQueue?.dispose();
+    this.momentQueue = null;
+    this.arrivalHaptics.dispose();
     this.teardownTransport();
     this.listeners.clear();
     if (this.initialized) await this.db.close().catch(() => undefined);

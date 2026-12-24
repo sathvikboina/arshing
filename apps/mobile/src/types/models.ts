@@ -62,6 +62,36 @@ export const MAX_MEDIA_TOTAL_BYTES = 250 * 1024 * 1024; // 250 MiB per parcel va
 export const MAX_MEDIA_DURATION_MS = 3_600_000; // 1 hour safety bound for video metadata
 export const MAX_MEDIA_NOTE_CHARS = 120;
 
+/**
+ * Phase 3.1 photo instants: captured photos are normalized to a 1440 px
+ * longest edge and JPEG-reencoded before transfer. 8 MiB is a generous ceiling
+ * for a few hundred KB normal capture while bounding receiver RAM allocation.
+ */
+export const MAX_PHOTO_INSTANT_BYTES = 8 * 1024 * 1024;
+export const PHOTO_INSTANT_MAX_EDGE = 1440;
+export const PHOTO_INSTANT_JPEG_QUALITY = 0.82;
+
+/**
+ * Phase 3.1 Moments: short videos recorded at 720p, 1–30 s, capped by the
+ * existing 50 MiB vault item ceiling and transferred over the same 16 KB
+ * chunk framing as photos/audio.
+ */
+export const MAX_VIDEO_INSTANT_BYTES = MAX_MEDIA_FILE_BYTES;
+export const VIDEO_INSTANT_MIN_MS = 1_000;
+export const VIDEO_INSTANT_MAX_MS = 30_000;
+export const VIDEO_INSTANT_MAX_DURATION_SEC = 30;
+export const VIDEO_INSTANT_VIDEO_QUALITY = '720p' as const;
+
+/** Media instant P2P delivery state stored on media_items (schema v4). */
+export const MEDIA_SYNC_STATES = [
+  'local_only',
+  'queued',
+  'sending',
+  'delivered',
+  'failed',
+] as const;
+export type MediaSyncState = (typeof MEDIA_SYNC_STATES)[number];
+
 export type ClipAbortReason = 'APP_BACKGROUNDED' | 'USER_DELETED' | 'CHANNEL_CLOSING';
 export type ManifestAbortReason =
   | 'INVALID_SEQUENCE'
@@ -210,6 +240,15 @@ export interface ClipMetaFrame {
   checksumSha256: string;
   contextTag: string;
   memoryNote: string | null;
+  /**
+   * Phase 3.1 discriminator. Omitted/'audio' = legacy V1 voice clip; an old
+   * peer simply rejects unknown photo frames instead of misreading them.
+   */
+  item_kind?: 'audio' | 'photo_instant' | 'video_instant';
+  /** Only present for photo_instant/video_instant frames. */
+  moodTag?: MoodTag;
+  /** Only present for video_instant frames; true when recorded without audio. */
+  isMuted?: boolean;
 }
 
 export interface ClipEndFrame {
@@ -232,6 +271,25 @@ export interface ClipAbortFrame {
   v: typeof WIRE_PROTOCOL_VERSION;
   id: string;
   reason: ClipAbortReason;
+}
+
+/**
+ * Delete-for-both tombstones over arsh-sync-v1. Kisses reuse the existing
+ * deleted_clip_ids ledger; Moments use deleted_media_ids. Both frames are
+ * idempotent and acknowledged by the receiver after local deletion.
+ */
+export interface DeleteClipFrame {
+  type: 'DELETE_CLIP';
+  v: typeof WIRE_PROTOCOL_VERSION;
+  id: string;
+  deletedAt: number;
+}
+
+export interface DeleteMomentFrame {
+  type: 'DELETE_MOMENT';
+  v: typeof WIRE_PROTOCOL_VERSION;
+  id: string;
+  deletedAt: number;
 }
 
 export interface ManifestBeginFrame {
@@ -291,6 +349,8 @@ export type ControlFrame =
   | AckFrame
   | NackFrame
   | ClipAbortFrame
+  | DeleteClipFrame
+  | DeleteMomentFrame
   | ManifestBeginFrame
   | ManifestPageFrame
   | ManifestEndFrame

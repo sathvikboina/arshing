@@ -27,8 +27,14 @@ export const BRAND = {
     // V1.2 (optional, gated on Phase 1+2 on-device QA): local photo/video vault
     // and explicit encrypted .arsh parcel exchange. Media never auto-syncs.
     mediaVault: true,
+    // Phase 3.1 (off by default; enable for QA builds after device gates pass):
+    // in-app camera capture (tap photo / hold short video) + explicit P2P
+    // Moments. Separate from .arshbak and audio manifest sync; Moments remain
+    // in both vaults.
+    photoInstants: false,
   },
   copy: {
-    cameraPermission: 'Camera access is used only to scan your partner pairing QR code.',
+    cameraPermission:
+      'Arsh uses the camera and microphone to capture and send private photos and videos to your partner.',
   },
 } as const;

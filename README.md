@@ -20,15 +20,15 @@ arsh-monorepo/
         │   ├── branding/brand.config.ts, i18n/en.ts
         │   ├── config.ts                     # EXPO_PUBLIC_WORKER_URL / SUPABASE_URL / SUPABASE_ANON_KEY
         │   ├── types/models.ts               # wire + local contracts (spec §4, §7, §8)
-        │   ├── storage/{fs,keystore,db}.ts   # dirs, Android Keystore sagas, SQLite v2 (5 tables, versioned migrations, WAL)
+        │   ├── storage/{fs,keystore,db}.ts   # dirs, Android Keystore sagas, SQLite v5 (versioned migrations, WAL)
         │   ├── theme/{tokens,ThemeProvider,fonts}.tsx # V1 dark green + optional Sunlit Rose Cream / Bedside Dim + fonts
-        │   ├── utils/{crypto,pairingLink,protocol,keepsakeMeta,smartShuffle}.ts
-        │   ├── backup/arshbak.ts             # Phase 3 ARSH1 container (AES-256-GCM + PBKDF2, allowlisted ZIP)
-        │   ├── services/{pairing,signaling,signalingEnvelope,webrtc,transfer,manifestSync,lifecycle,audio,push,runtime,restore,relink,preferences,shakeToPlay,sleepQueue}.ts
-        │   └── screens/{PairingScreen,HomeScreen,VaultScreen,SettingsScreen}.tsx  # 4-screen V1 + Phase 2 keepsake UI
+        │   ├── utils/{crypto,pairingLink,protocol,keepsakeMeta,smartShuffle,media}.ts
+        │   ├── backup/{arshbak,parcel}.ts    # Phase 3 ARSH1 `.arshbak` + ARSHK1 `.arsh` containers
+        │   ├── services/{pairing,signaling,signalingEnvelope,webrtc,transfer,manifestSync,lifecycle,audio,push,runtime,restore,relink,preferences,shakeToPlay,sleepQueue,mediaVault,photoCapture,videoCapture,momentPermissions,momentSendQueue,cameraSession}.ts
+        │   └── screens/{PairingScreen,HomeScreen,VaultScreen,SettingsScreen,MediaVaultPanel,PhotoInstantSheet}.tsx
         ├── assets/fonts/{fraunces,plus_jakarta_sans}.ttf
-        ├── __mocks__/{quick-crypto-node,expo-sqlite,expo-file-system,expo-secure-store,expo-audio}.ts
-        └── __tests__/                        # 131 unit/integration tests in 13 suites (Phase 1 + Phase 2 + Phase 3 AB–AK, AM)
+        ├── __mocks__/{quick-crypto-node,expo-sqlite,expo-file-system,expo-secure-store,expo-audio,expo-image-manipulator}.ts
+        └── __tests__/                        # 172 unit/integration tests in 15 suites (Phase 1 + Phase 2 + Phase 3 + Phase 3.1)
 ```
 
 ## Commands
@@ -50,7 +50,9 @@ Phase 2 reference: `docs/phase-2-keepsake.md` (feature flags, Sunlit Rose Cream/
 
 Phase 3 V1.2 reference: `docs/phase-3-media-vault.md` (local photo/video vault under `arsh/kisses`, SQLite v3 `media_items`, hardened ARSHK1 `.arsh` parcels, strict path/extension/size caps, rollback, and local-only sync boundary).
 
-Daily work log: `docs/work-log-2026-12-24.md` (all commits, verification results, and open gates for 2026-12-24).
+Phase 3.1 reference: `docs/phase-3-1-photo-instants.md` (default-off `photoInstants` Moments capture + persistent P2P photo/video delivery, SQLite v5 `sync_state` queue/retry + `is_muted`, JPEG 1440 px/8 MiB and 720p/30 s/50 MiB MP4 pipelines, 3 s Undo grace, unified camera sheet, and device QA gates).
+
+Daily work log: `docs/work.md` (all commits, verification results, and open gates for 2026-12-24).
 
 ## Phase 2 implemented (V1.1, behind `BRAND.features` flags)
 
@@ -68,7 +70,7 @@ Daily work log: `docs/work-log-2026-12-24.md` (all commits, verification results
 | `apps/worker` vitest (32 tests: A–G, AJ, AK, quotas, alarm chain, TURN minting) | **32/32 pass** |
 | `apps/worker` `tsc --noEmit` | pass |
 | `wrangler deploy --dry-run` | bundles OK; DO + 2 rate-limit + vars bindings resolve |
-| `apps/mobile` jest (151 tests in 14 suites: Phase 1 + Phase 2 + Phase 3 arshbak AB–AE, restore AF–AH, relink AI–AK/AM, V1.2 media/parcel) | **151/151 pass** |
+| `apps/mobile` jest (172 tests in 15 suites: Phase 1 + Phase 2 + Phase 3 arshbak AB–AE, restore AF–AH, relink AI–AK/AM, V1.2 media/parcel, Phase 3.1 Moments) | **172/172 pass** |
 | `apps/mobile` `tsc --noEmit` | pass |
 | `expo config --type public` | loads branding; `allowBackup: false`; `arsh` scheme; `com.sathvik.voicejar` |
 | `expo prebuild --platform android --clean` | succeeds; generated `AndroidManifest.xml` has `android:allowBackup="false"` and both `arsh://` intent filters |
@@ -114,10 +116,22 @@ Implemented behind `BRAND.features.mediaVault = true` in `src/branding/brand.con
 - **Local-only photo/video vault:** allowlisted `jpg`/`jpeg` (normalized to `jpg`), `png`, `webp`, `mp4`, `webm` stored strictly under app-private `arsh/kisses/kiss_<uuidv4>.<ext>` with magic-byte sniffing, declared-type agreement, 50 MiB per-file / 250 MiB parcel caps, SHA-256 checksums, and no auto-sync. Media is intentionally outside WebRTC/DO manifest sync and outside `.arshbak` audio backups.
 - **SQLite v3:** `media_items` table (CHECK constraints, UUID-keyed file names, metadata fields, favorite/lock) with append-only v3 migration; v1/v2/legacy databases converge to version 3. Import rollback and `clearLocalJar` keep files/rows consistent.
 - **ARSHK1 `.arsh` parcel:** header `[ARSHK1][len][JSON]` authenticated as AES-256-GCM AAD; PBKDF2-HMAC-SHA256 default 600k (accepted 310k–2M); minimum 10-char password; allowlisted ZIP entries (`manifest.json` + `kisses/kiss_<uuid>.<ext>`), traversal/symlink/duplicate/unreferenced-entry rejection, 500-entry / 2 MiB manifest / 50 MiB file / 250 MiB total caps, and free-disk reserve.
-- **UI:** Vault gains a "Photos & videos" section (import, preview, note/mood/time/favorite/lock editing, delete, seal single kiss or full vault, open parcel with 10+ char passphrase). Duplicate media UUIDs and identical presets are skipped on re-open.
+- **UI:** Vault gains a **Moments** section (import, preview, note/mood/time/favorite/lock editing, **Remove from my vault**, seal single kiss or full vault, open parcel with 10+ char passphrase). Duplicate media UUIDs and identical presets are skipped on re-open.
+
+## Phase 3.1 — Moments (optional, default-off)
+
+Implemented behind `BRAND.features.photoInstants = false` (requires `mediaVault`), as an explicit exception to local-only media: one shutter taps for a photo Moment or holds for a 1–30 s muted/unmuted video Moment, which is queued immediately and sent P2P after a 3 s Undo grace, staying permanently in both vaults. User-facing terminology is **Kisses** (voice/audio) and **Moments** (photos/videos). Everything else in the media vault remains local-only or explicit `.arsh` parcel-only.
+
+- **SQLite v5:** v4 adds `sync_state` (`local_only/queued/sending/delivered/failed`), `sent_at`, `received_at`, `attempt_count`, `next_retry_at`, `last_error`; v5 adds `is_muted`. Existing rows default to `local_only`/`is_muted = 0`.
+- **Capture:** photo: `expo-camera` tap → `expo-image-manipulator` ≤1440 px + JPEG 0.82 (EXIF stripped) → JPEG-only + 8 MiB → cache cleanup. Video: hold → 720p `recordAsync({ maxDuration: 30 })` with progress ring + haptic tick → MP4 `ftyp`/1–30 s/50 MiB/SHA-256 → temp cleanup; `< 1.0 s` silently discarded; mic choice persisted. `expo-camera` plugin sets `recordAudioAndroid: true`; camera-granted + mic-denied still allows photos and muted videos.
+- **Transfer:** existing 16 KB chunk / `CLIP_END` / ACK-NACK flow with `item_kind: 'photo_instant' | 'video_instant'`, `moodTag`, and video `isMuted`; 3 s Undo grace enforced by `next_retry_at` plus queue timer, Undo deletes local row/file; sender queue retries with the existing 5/15/45/120 s ladder; receiver verifies size/SHA/JPEG or MP4 magic, writes temp → `arsh/kisses/kiss_<uuid>.jpg|mp4`, commits `direction: received`/`sync_state: delivered`, then ACKs; duplicate resend preserves receiver edits. Never touches `clips`, `manifest_gen`, `.arshbak`, or parcel rules.
+- **UI/lifecycle:** unified full-screen camera sheet from Home/Vault **Moments** entry; flip, flash off/on/auto (soft white overlay for front), mic mute toggle, **Moment sent** toast + **Undo** (3000 ms), pause active voice/Sleep Audio Queue playback on recording start, `stopRecording()` on AppState background before camera unmount, Shake-to-Play disabled while camera open; delivery status + Retry send only when `failed`; **Remove from my vault** delete copy; `· N new` received badge and `New moment from [Name]` notification.
+
+See `docs/phase-3-1-photo-instants.md`.
 
 ## Next (device / release gates)
 
 - Device verification of hardware-only tests I, J, K, real W/X, Test H, AL, staging deploy + TURN, release AAB 16 KB gate (pin JDK 17/21; verify `expo-sqlite` `vec.so` alignment), and PBKDF2 600k timing benchmark.
 - Run Phase 2 on-device QA (shake sensor, Sleep Audio Queue, fonts, palettes, real v1→v2 migration), then upload signed `.aab` to Play Console Closed Testing with the frozen identity.
 - Run Phase 3 V1.2 on-device QA (system file picker/folder export/preview, SAF writes, real v2→v3 upgrade, 600k PBKDF2 parcel timing, large-file caps, and two-phone full/single parcel transfer) before enabling V1.2 for users; Phase 3 remains optional and gated on Phase 1 + Phase 2 on-device QA.
+- Run Phase 3.1 on-device QA (camera/mic permission matrix, flash/flip/front overlay, real-capture orientation/EXIF/size, muted vs unmuted video, audio focus pause, Undo window, AppState `stopRecording()`, low-storage/background mid-transfer recovery, two-phone multi-chunk/offline/duplicate/retry, release AAB 16 KB with the new native modules) before enabling `photoInstants`; keep the flag off by default.

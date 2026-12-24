@@ -1,5 +1,6 @@
-// Throttled Expo/FCM push nudge (spec §5). Body carries only a fixed template
-// and push token — zero audio, zero notes, zero metadata.
+// Throttled Expo/FCM push nudge (spec §5). Payload carries only an allowlisted
+// template, push token, and (for Moments) the sender's display name so the
+// notification can read "New moment from [Name]". Zero audio, notes, or media.
 import { CONFIG } from '../config';
 import { getCoupleProfile } from '../storage/db';
 import { Keystore } from '../storage/keystore';
@@ -35,7 +36,13 @@ export async function sendPushNudge(
           'X-Arsh-Device-Id': deviceId,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ template, pushToken }),
+        body: JSON.stringify({
+          template,
+          pushToken,
+          ...(template === 'clip_waiting' && profile?.my_name?.trim()
+            ? { senderName: profile.my_name.trim().slice(0, 40) }
+            : {}),
+        }),
         signal: controller.signal,
       });
       return res.ok;

@@ -9,6 +9,8 @@ module.exports = {
     '^expo-file-system$': '<rootDir>/__mocks__/expo-file-system.ts',
     '^expo-secure-store$': '<rootDir>/__mocks__/expo-secure-store.ts',
     '^expo-audio$': '<rootDir>/__mocks__/expo-audio.ts',
+    '^expo-image-manipulator$': '<rootDir>/__mocks__/expo-image-manipulator.ts',
+    '^expo-haptics$': '<rootDir>/__mocks__/expo-haptics.ts',
   },
   transform: {
     '^.+\\.tsx?$': [

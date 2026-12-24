@@ -28,6 +28,26 @@ export const SOFT_MIN_RECORD_MS = 3_000;
 export const SOFT_MAX_RECORD_MS = 8_000;
 export const UI_MAX_RECORD_MS = 8_000;
 
+// Phase 3.1 Moments: while a video is recording, any active voice/sleep
+// playback must be paused first. VaultScreen registers its stop handler here.
+type PlaybackInterrupt = () => void | Promise<void>;
+const playbackInterrupts = new Set<PlaybackInterrupt>();
+
+export function registerPlaybackInterrupt(handler: PlaybackInterrupt): () => void {
+  playbackInterrupts.add(handler);
+  return () => playbackInterrupts.delete(handler);
+}
+
+export async function pauseActivePlaybackForRecording(): Promise<void> {
+  for (const handler of [...playbackInterrupts]) {
+    try {
+      await handler();
+    } catch {
+      // Interruption is best-effort; recording must still be able to start.
+    }
+  }
+}
+
 /** AAC-LC ~64 kbps mono .m4a. 8.5s * 64 kbps = ~68 KB, far below 256 KB cap. */
 export const RECORDING_OPTIONS: RecordingOptions = {
   isMeteringEnabled: true,

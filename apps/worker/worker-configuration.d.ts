@@ -5,7 +5,7 @@ interface __BaseEnv_Env {
 	REGISTER_LIMITER: RateLimit;
 	CLAIM_LIMITER: RateLimit;
 	PUSH_TITLE: "Update";
-	PUSH_BODY_CLIP_WAITING: "A new moment is waiting";
+	PUSH_BODY_CLIP_WAITING: "New moment from your partner";
 	PUSH_BODY_PARTNER_HERE: "Your partner is here";
 	ROOM_DO: DurableObjectNamespace<import("./src/index").ArshRoomDO>;
 }

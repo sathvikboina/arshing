@@ -8,6 +8,8 @@ import {
   FREE_SPACE_BUFFER_BYTES,
   MAX_AUDIO_CHUNK_BYTES,
   MAX_AUDIO_FILE_BYTES,
+  MAX_PHOTO_INSTANT_BYTES,
+  MAX_VIDEO_INSTANT_BYTES,
   MAX_SEND_ATTEMPTS,
   RETRY_BACKOFF_MS,
   WIRE_PROTOCOL_VERSION,
@@ -17,22 +19,43 @@ import {
   type ClipMetaFrame,
   type ClipRow,
   type ControlFrame,
+  type DeleteClipFrame,
+  type DeleteMomentFrame,
   type NackFrame,
   type NackReason,
   type OriginDirection,
   type PairingVerificationState,
   type SyncDataChannel,
+  VIDEO_INSTANT_MAX_MS,
+  VIDEO_INSTANT_MIN_MS,
 } from '../types/models';
-import type { ArshDbApi } from '../storage/db';
+import type {
+  ArshDbApi,
+  CommitReceivedMediaInstantInput,
+  CommitReceivedPhotoInstantInput,
+  MediaItemRow,
+} from '../storage/db';
 import type { FileStore } from '../storage/fs';
+import {
+  isMoodTag,
+  isTimeOfDayTag,
+  normalizeMoodTag,
+  normalizeTimeOfDayTag,
+} from '../utils/keepsakeMeta';
+import { parseMediaFileName, sniffMediaExtension } from '../utils/media';
 import { sha256Hex, randomUuidV4 } from '../utils/crypto';
 import {
   decodeBinaryAudioFrame,
   encodeBinaryAudioFrame,
+  isMediaInstantMeta,
+  isPhotoInstantMeta,
   isSafeUuidV4,
+  isVideoInstantMeta,
   isValidAck,
   isValidClipEnd,
   isValidClipMeta,
+  isValidDeleteClip,
+  isValidDeleteMoment,
   serializeControlFrame,
 } from '../utils/protocol';
 
@@ -41,6 +64,7 @@ export interface TransferDb {
   getNextQueuedLiveClip(now: number): Promise<ClipRow | null>;
   getClipById(id: string): Promise<ClipRow | null>;
   isTombstoned(id: string): Promise<boolean>;
+  getClipTombstones(): Promise<Array<{ id: string; deleted_at: number }>>;
   markSending(id: string): Promise<void>;
   markMissingFile(id: string): Promise<void>;
   markDeliveredIfSent(id: string, receivedAt: number): Promise<void>;
@@ -59,9 +83,31 @@ export interface TransferDb {
     expectedLocalDirection: 'sent' | 'received';
     localUri: string;
     receivedAt: number;
-  }): Promise<void>;
+  }): Promise<boolean>;
   /** Single SQLite tx: delete row + insert tombstone + bump manifest_gen & tombstone_gen. */
   deleteClipLocally(id: string, now: number): Promise<void>;
+  // Phase 3.1 photo instants (media_items; never touch manifest_gen).
+  getNextQueuedPhotoInstant(now: number): Promise<MediaItemRow | null>;
+  getMediaItemById(id: string): Promise<MediaItemRow | null>;
+  markMediaSending(id: string): Promise<void>;
+  markMediaDeliveredIfSent(id: string, sentAt: number): Promise<void>;
+  scheduleMediaRetryOrFail(
+    id: string,
+    reason: string,
+    retryable: boolean,
+    fixedBackoffMs?: number,
+    now?: number
+  ): Promise<void>;
+  resetMediaSendingToQueued(): Promise<void>;
+  commitReceivedPhotoInstant(input: CommitReceivedPhotoInstantInput): Promise<boolean>;
+  commitReceivedMediaInstant(input: CommitReceivedMediaInstantInput): Promise<boolean>;
+  isMediaTombstoned(id: string): Promise<boolean>;
+  getMediaTombstones(): Promise<Array<{ id: string; deleted_at: number }>>;
+  deleteMediaItemWithTombstone(
+    id: string,
+    now: number,
+    fs: FileStore
+  ): Promise<boolean>;
 }
 
 export function createTransferDb(api: ArshDbApi): TransferDb {
@@ -70,6 +116,7 @@ export function createTransferDb(api: ArshDbApi): TransferDb {
     getNextQueuedLiveClip: (now) => api.getNextQueuedLiveClip(now),
     getClipById: (id) => api.getClipById(id),
     isTombstoned: (id) => api.isTombstoned(id),
+    getClipTombstones: () => api.getClipTombstones(),
     markSending: (id) => api.markSending(id),
     markMissingFile: (id) => api.markMissingFile(id),
     markDeliveredIfSent: (id, receivedAt) => api.markDeliveredIfSent(id, receivedAt),
@@ -79,15 +126,30 @@ export function createTransferDb(api: ArshDbApi): TransferDb {
     markClipAudioMissing: (id) => api.markClipAudioMissing(id),
     commitReceivedClip: (input) => api.commitReceivedClip(input),
     deleteClipLocally: (id, now) => api.deleteClipLocally(id, now),
+    getNextQueuedPhotoInstant: (now) => api.getNextQueuedPhotoInstant(now),
+    getMediaItemById: (id) => api.getMediaItemById(id),
+    markMediaSending: (id) => api.markMediaSending(id),
+    markMediaDeliveredIfSent: (id, sentAt) => api.markMediaDeliveredIfSent(id, sentAt),
+    scheduleMediaRetryOrFail: (id, reason, retryable, fixedBackoffMs, now) =>
+      api.scheduleMediaRetryOrFail(id, reason, retryable, fixedBackoffMs, now),
+    resetMediaSendingToQueued: () => api.resetMediaSendingToQueued(),
+    commitReceivedPhotoInstant: (input) => api.commitReceivedPhotoInstant(input),
+    commitReceivedMediaInstant: (input) => api.commitReceivedMediaInstant(input),
+    isMediaTombstoned: (id) => api.isMediaTombstoned(id),
+    getMediaTombstones: () => api.getMediaTombstones(),
+    deleteMediaItemWithTombstone: (id, now, fs) =>
+      api.deleteMediaItemWithTombstone(id, now, fs),
   };
 }
 
 interface OutboundJob {
   clipId: string;
   isResync: boolean;
+  kind: 'audio' | 'photo' | 'video';
 }
 
 interface InboundSession {
+  kind: 'audio' | 'photo' | 'video';
   meta: ClipMetaFrame;
   expectedLocalDirection: 'sent' | 'received';
   buffer: Uint8Array;
@@ -143,7 +205,14 @@ export function computeNextRetryMs(
 export interface TransferCallbacks {
   onStorageFullAlert?: () => void;
   onCloseChannel?: (reason: string) => void;
-  onClipCommitted?: (id: string) => void;
+  onClipCommitted?: (id: string, direction?: 'sent' | 'received') => void;
+  /** Photo instant delivered to partner (sender side). */
+  onPhotoDelivered?: (id: string) => void;
+  /** Photo instant permanently committed into local vault (receiver side). */
+  onPhotoReceived?: (id: string) => void;
+  /** Delete-for-both frame applied from partner. */
+  onClipDeleted?: (id: string) => void;
+  onMediaDeleted?: (id: string) => void;
   onControlSent?: (frame: ControlFrame) => void;
   now?: () => number;
   /** Test hook — production always uses ACK_TIMEOUT_MS (10s). */
@@ -172,6 +241,8 @@ export class TransferEngine {
   public tmpCleanupPending = false;
   private pendingStallFile: string | null = null;
   private lastWritePromise: Promise<void> | null = null;
+  /** Tombstone frames already emitted on the current DataChannel session. */
+  private sentTombstones = new Set<string>();
 
   constructor(
     private readonly db: TransferDb,
@@ -191,6 +262,7 @@ export class TransferEngine {
     this.dc = dc;
     dc.bufferedAmountLowThreshold = DC_BUFFERED_LOW_THRESHOLD;
     this.repeatedInvalidFrames = 0;
+    this.sentTombstones = new Set();
   }
 
   detachChannel(): void {
@@ -198,6 +270,7 @@ export class TransferEngine {
     this.outboundAbort?.abort();
     this.resolveAckWaiter({ kind: 'aborted' });
     this.dc = null;
+    this.sentTombstones = new Set();
   }
 
   setSyncAllowed(allowed: boolean): void {
@@ -225,7 +298,7 @@ export class TransferEngine {
   enqueueResyncIds(ids: string[]): void {
     for (const id of ids) {
       if (isSafeUuidV4(id) && !this.resyncQueue.some((j) => j.clipId === id)) {
-        this.resyncQueue.push({ clipId: id, isResync: true });
+        this.resyncQueue.push({ clipId: id, isResync: true, kind: 'audio' });
       }
     }
     void this.pumpOutbound();
@@ -257,19 +330,128 @@ export class TransferEngine {
     }
   }
 
-  /** Test V / Vault delete: local delete while a clip may be actively sending. */
-  async deleteClipLocally(id: string): Promise<void> {
+  /**
+   * Unified delete-for-both for a Kiss. Aborts any active transfer, deletes
+   * the local file/row, records the existing deleted_clip_ids tombstone, and
+   * emits DELETE_CLIP immediately when connected. If offline, the persisted
+   * tombstone is flushed automatically on the next verified connection.
+   */
+  async deleteClipLocally(rawId: string): Promise<void> {
+    const id = String(rawId).toLowerCase();
+    if (!isSafeUuidV4(id)) return;
     if (this.activeOutboundClipId === id && this.outboundAbort) {
       this.emitBestEffortAbort(id, 'USER_DELETED');
       this.outboundAbort.abort();
       this.resolveAckWaiter({ kind: 'aborted' });
     }
     this.resyncQueue = this.resyncQueue.filter((j) => j.clipId !== id);
-    if (this.activeInbound?.meta.id === id && !this.activeInbound.activeWritePromise) {
+    if (this.activeInbound?.meta.id === id) {
       this.abortInboundSession();
     }
     await this.fs.deleteIfExists('vault', `${id}.m4a`);
-    await this.db.deleteClipLocally(id, this.now());
+    const deletedAt = this.now();
+    await this.db.deleteClipLocally(id, deletedAt);
+    this.emitDeleteClipIfConnected(id, deletedAt);
+  }
+
+  /** Alias used by callers that think in terms of the unified Delete action. */
+  async deleteClipForBoth(id: string): Promise<void> {
+    await this.deleteClipLocally(id);
+  }
+
+  /**
+   * Unified delete-for-both for a Moment: abort active delivery, unlink the
+   * local file under arsh/kisses, remove the media_items row, record the
+   * deleted_media_ids tombstone, and send/queue DELETE_MOMENT.
+   */
+  async deleteMediaItem(rawId: string): Promise<boolean> {
+    const id = String(rawId).toLowerCase();
+    if (!isSafeUuidV4(id)) return false;
+    if (this.activeOutboundClipId === id && this.outboundAbort) {
+      this.emitBestEffortAbort(id, 'USER_DELETED');
+      this.outboundAbort.abort();
+      this.resolveAckWaiter({ kind: 'aborted' });
+    }
+    if (this.activeInbound?.meta.id === id) {
+      this.abortInboundSession();
+    }
+    const deletedAt = this.now();
+    const deleted = await this.db.deleteMediaItemWithTombstone(id, deletedAt, this.fs);
+    this.emitDeleteMomentIfConnected(id, deletedAt);
+    return deleted;
+  }
+
+  async deleteMediaItemForBoth(id: string): Promise<boolean> {
+    return this.deleteMediaItem(id);
+  }
+
+  private emitDeleteClipIfConnected(id: string, deletedAt: number): void {
+    const key = `c:${id}`;
+    if (
+      !this.syncAllowed ||
+      !this.dc ||
+      this.dc.readyState !== 'open' ||
+      this.sentTombstones.has(key)
+    ) {
+      return;
+    }
+    try {
+      this.sendJson({
+        type: 'DELETE_CLIP',
+        v: WIRE_PROTOCOL_VERSION,
+        id,
+        deletedAt,
+      } satisfies DeleteClipFrame);
+      this.sentTombstones.add(key);
+    } catch {
+      // Reconnect flush will retry from the persisted tombstone ledger.
+    }
+  }
+
+  private emitDeleteMomentIfConnected(id: string, deletedAt: number): void {
+    const key = `m:${id}`;
+    if (
+      !this.syncAllowed ||
+      !this.dc ||
+      this.dc.readyState !== 'open' ||
+      this.sentTombstones.has(key)
+    ) {
+      return;
+    }
+    try {
+      this.sendJson({
+        type: 'DELETE_MOMENT',
+        v: WIRE_PROTOCOL_VERSION,
+        id,
+        deletedAt,
+      } satisfies DeleteMomentFrame);
+      this.sentTombstones.add(key);
+    } catch {
+      // Reconnect flush will retry from the persisted tombstone ledger.
+    }
+  }
+
+  private async flushDeleteTombstones(): Promise<void> {
+    if (!this.syncAllowed || !this.dc || this.dc.readyState !== 'open') return;
+    const [clipTombstones, mediaTombstones] = await Promise.all([
+      this.db.getClipTombstones(),
+      this.db.getMediaTombstones(),
+    ]);
+    for (const tomb of clipTombstones) {
+      this.emitDeleteClipIfConnected(tomb.id.toLowerCase(), tomb.deleted_at);
+    }
+    for (const tomb of mediaTombstones) {
+      this.emitDeleteMomentIfConnected(tomb.id.toLowerCase(), tomb.deleted_at);
+    }
+  }
+
+  /** Vault delete for a photo instant: abort active outbound delivery if any. */
+  cancelPhotoOutbound(id: string): void {
+    if (this.activeOutboundClipId === id && this.outboundAbort) {
+      this.emitBestEffortAbort(id, 'USER_DELETED');
+      this.outboundAbort.abort();
+      this.resolveAckWaiter({ kind: 'aborted' });
+    }
   }
 
   /** Cooperative teardown helper called by lifecycle.ts when a write outlives 1.5s. */
@@ -314,14 +496,25 @@ export class TransferEngine {
 
     try {
       if ((await this.db.getVerificationState()) !== 'verified') return;
+      await this.flushDeleteTombstones();
       const liveRow = await this.db.getNextQueuedLiveClip(this.now());
+      const photoRow = liveRow ? null : await this.db.getNextQueuedPhotoInstant(this.now());
       const job: OutboundJob | null = liveRow
-        ? { clipId: liveRow.id, isResync: false }
-        : this.resyncQueue.shift() ?? null;
+        ? { clipId: liveRow.id, isResync: false, kind: 'audio' }
+        : photoRow
+          ? {
+              clipId: photoRow.id,
+              isResync: false,
+              kind: photoRow.media_type === 'video' ? 'video' : 'photo',
+            }
+          : this.resyncQueue.shift() ?? null;
       if (!job) return;
       ranJob = true;
       this.activeOutboundClipId = job.clipId;
-      shouldContinue = await this.runSingleOutbound(job, abort.signal);
+      shouldContinue =
+        job.kind === 'photo' || job.kind === 'video'
+          ? await this.runSingleMediaOutbound(job, abort.signal)
+          : await this.runSingleOutbound(job, abort.signal);
     } catch (err) {
       shouldContinue = false;
       console.warn('[arsh] outbound send failed', err instanceof Error ? err.message : 'unknown');
@@ -479,6 +672,162 @@ export class TransferEngine {
     return true;
   }
 
+  // -------------------- MEDIA MOMENT OUTBOUND (Phase 3.1) --------------------
+
+  private async runSingleMediaOutbound(job: OutboundJob, signal: AbortSignal): Promise<boolean> {
+    const row = await this.db.getMediaItemById(job.clipId);
+    if (!row) return true;
+    if (row.direction !== 'sent') return true;
+    const isVideo = row.media_type === 'video';
+    const isPhoto = row.media_type === 'photo';
+    if (!isVideo && !isPhoto) return true;
+
+    await this.db.markMediaSending(row.id);
+
+    const maxBytes = isVideo ? MAX_VIDEO_INSTANT_BYTES : MAX_PHOTO_INSTANT_BYTES;
+    const expectedExt = isVideo ? 'mp4' : 'jpg';
+    const durationValid = isVideo
+      ? Number.isInteger(row.duration_ms) &&
+        row.duration_ms >= VIDEO_INSTANT_MIN_MS &&
+        row.duration_ms <= VIDEO_INSTANT_MAX_MS
+      : row.duration_ms === 0;
+    const parsed = parseMediaFileName(row.file_name, row.id);
+    const validRecord =
+      parsed !== null &&
+      parsed.extension === expectedExt &&
+      durationValid &&
+      row.file_size_bytes >= 1 &&
+      row.file_size_bytes <= maxBytes;
+    if (!validRecord) {
+      await this.db.scheduleMediaRetryOrFail(row.id, 'FILE_INVALID', false, undefined, this.now());
+      return true;
+    }
+
+    const stat = await this.fs.stat('kisses', row.file_name);
+    const invalidLocalFile = !stat || stat.sizeBytes < 1 || stat.sizeBytes > maxBytes;
+    const actualHash = invalidLocalFile
+      ? null
+      : await this.fs.sha256Hex('kisses', row.file_name);
+    if (
+      invalidLocalFile ||
+      actualHash !== row.checksum_sha256 ||
+      stat!.sizeBytes !== row.file_size_bytes
+    ) {
+      await this.db.scheduleMediaRetryOrFail(
+        row.id,
+        'FILE_MISSING',
+        false,
+        undefined,
+        this.now()
+      );
+      return true;
+    }
+
+    const bytes = await this.fs.readBytes('kisses', row.file_name);
+    if (
+      bytes.byteLength !== row.file_size_bytes ||
+      bytes.byteLength > maxBytes ||
+      sniffMediaExtension(bytes) !== expectedExt
+    ) {
+      await this.db.scheduleMediaRetryOrFail(
+        row.id,
+        'FILE_INVALID',
+        false,
+        undefined,
+        this.now()
+      );
+      return true;
+    }
+
+    const meta: ClipMetaFrame = {
+      type: 'CLIP_META',
+      v: WIRE_PROTOCOL_VERSION,
+      id: row.id,
+      item_kind: isVideo ? 'video_instant' : 'photo_instant',
+      originDirection: 'sent_by_sender',
+      isResync: false,
+      createdAt: row.created_at_ms,
+      durationMs: isVideo ? row.duration_ms : 0,
+      fileSizeBytes: bytes.byteLength,
+      checksumSha256: row.checksum_sha256,
+      contextTag: row.time_of_day_tag,
+      memoryNote: row.note ? row.note : null,
+      moodTag: row.mood_tag,
+      ...(isVideo ? { isMuted: row.is_muted === 1 } : {}),
+    };
+
+    if (signal.aborted || !this.dc || this.dc.readyState !== 'open') {
+      await this.db.resetMediaSendingToQueued();
+      return false;
+    }
+
+    const ackPromise = this.waitForAckOrNack(row.id, this.ackTimeoutMs());
+    try {
+      this.sendJson(meta);
+
+      let offset = 0;
+      while (offset < bytes.byteLength) {
+        if (signal.aborted || !this.dc || this.dc.readyState !== 'open') {
+          this.resolveAckWaiter({ kind: 'aborted' });
+          break;
+        }
+        if (this.ackWaiter === null) break;
+        if (this.dc.bufferedAmount > DC_BUFFERED_PAUSE_THRESHOLD) {
+          const drained = await this.waitForBackpressure(this.dc, signal);
+          if (!drained) {
+            this.resolveAckWaiter({ kind: 'aborted' });
+            break;
+          }
+          if (signal.aborted || this.ackWaiter === null) continue;
+        }
+        const end = Math.min(offset + MAX_AUDIO_CHUNK_BYTES, bytes.byteLength);
+        this.dc.send(encodeBinaryAudioFrame(row.id, bytes.subarray(offset, end)));
+        offset = end;
+      }
+
+      if (this.ackWaiter && this.dc && this.dc.readyState === 'open' && !signal.aborted) {
+        const endFrame: ClipEndFrame = {
+          type: 'CLIP_END',
+          v: WIRE_PROTOCOL_VERSION,
+          id: row.id,
+          totalBytes: bytes.byteLength,
+          checksumSha256: row.checksum_sha256,
+        };
+        this.resetAckTimer(row.id, this.ackTimeoutMs());
+        this.sendJson(endFrame);
+      }
+    } catch {
+      this.resolveAckWaiter({ kind: 'aborted' });
+      await this.db.resetMediaSendingToQueued();
+      return false;
+    }
+
+    const outcome = await ackPromise;
+    if (outcome.kind === 'ack') {
+      if (row.sync_state !== 'delivered') {
+        await this.db.markMediaDeliveredIfSent(row.id, this.now());
+      }
+      this.callbacks.onPhotoDelivered?.(row.id);
+      return true;
+    }
+    if (outcome.kind === 'aborted') {
+      await this.db.resetMediaSendingToQueued();
+      return false;
+    }
+    if (outcome.kind === 'timeout') {
+      await this.db.scheduleMediaRetryOrFail(row.id, 'ACK_TIMEOUT', true, undefined, this.now());
+      return true;
+    }
+    if (outcome.reason === 'STORAGE_FULL') {
+      await this.db.scheduleMediaRetryOrFail(row.id, outcome.reason, true, 120_000, this.now());
+    } else if (RETRYABLE_NACKS.has(outcome.reason)) {
+      await this.db.scheduleMediaRetryOrFail(row.id, outcome.reason, true, undefined, this.now());
+    } else {
+      await this.db.scheduleMediaRetryOrFail(row.id, outcome.reason, false, undefined, this.now());
+    }
+    return true;
+  }
+
   private waitForBackpressure(dc: SyncDataChannel, signal: AbortSignal): Promise<boolean> {
     if (dc.bufferedAmount <= DC_BUFFERED_LOW_THRESHOLD) return Promise.resolve(true);
     return new Promise<boolean>((resolve) => {
@@ -584,6 +933,22 @@ export class TransferEngine {
           this.abortInboundSession();
         }
         return;
+      case 'DELETE_CLIP':
+        if (!isValidDeleteClip(frame)) {
+          const badId = (frame as { id?: unknown }).id;
+          this.sendNack(isSafeUuidV4(badId) ? badId.toLowerCase() : null, 'INVALID_FRAME');
+          return;
+        }
+        await this.onRemoteDeleteClip(frame);
+        return;
+      case 'DELETE_MOMENT':
+        if (!isValidDeleteMoment(frame)) {
+          const badId = (frame as { id?: unknown }).id;
+          this.sendNack(isSafeUuidV4(badId) ? badId.toLowerCase() : null, 'INVALID_FRAME');
+          return;
+        }
+        await this.onRemoteDeleteMoment(frame);
+        return;
       case 'CLIP_META':
         await this.onClipMeta(frame);
         return;
@@ -611,6 +976,10 @@ export class TransferEngine {
     const normalizedMeta: ClipMetaFrame = { ...meta, id: meta.id.toLowerCase() };
     if (this.inboundBusy) {
       this.sendNack(normalizedMeta.id, 'UNEXPECTED_CHUNK');
+      return;
+    }
+    if (isMediaInstantMeta(normalizedMeta)) {
+      await this.onMediaInstantMeta(normalizedMeta);
       return;
     }
 
@@ -667,9 +1036,68 @@ export class TransferEngine {
     // Allocate one exact RAM buffer (<= 256 KB); zero .part churn until CLIP_END verifies.
     this.inboundBusy = true;
     this.activeInbound = {
+      kind: 'audio',
       meta: normalizedMeta,
       expectedLocalDirection,
       buffer: new Uint8Array(normalizedMeta.fileSizeBytes),
+      receivedBytes: 0,
+      tempFileName: null,
+      activeWritePromise: null,
+      aborted: false,
+    };
+  }
+
+  /**
+   * Media moment inbound Meta guard (photos + videos). A duplicate id with the
+   * same checksum is ACKed without re-downloading and never overwrites the
+   * receiver's local note/favorite/lock edits.
+   */
+  private async onMediaInstantMeta(meta: ClipMetaFrame): Promise<void> {
+    const isVideo = isVideoInstantMeta(meta);
+    if (!isMoodTag(meta.moodTag) || !isTimeOfDayTag(meta.contextTag)) {
+      this.sendNack(meta.id, 'INVALID_FRAME');
+      return;
+    }
+    if (
+      isVideo &&
+      (!Number.isInteger(meta.durationMs) ||
+        meta.durationMs < VIDEO_INSTANT_MIN_MS ||
+        meta.durationMs > VIDEO_INSTANT_MAX_MS)
+    ) {
+      this.sendNack(meta.id, 'INVALID_FRAME');
+      return;
+    }
+    // Delete-for-both tombstone wins over delayed/duplicate evening delivery:
+    // ACK immediately so the sender stops, but never resurrect the Moment.
+    if (await this.db.isMediaTombstoned(meta.id)) {
+      this.sendAck(meta.id, this.now());
+      return;
+    }
+    const existing = await this.db.getMediaItemById(meta.id);
+    if (existing) {
+      if (
+        existing.direction !== 'received' ||
+        existing.media_type !== (isVideo ? 'video' : 'photo') ||
+        existing.checksum_sha256.toLowerCase() !== meta.checksumSha256.toLowerCase()
+      ) {
+        this.sendNack(meta.id, 'ID_CONFLICT');
+        return;
+      }
+      this.sendAck(meta.id, existing.received_at ?? this.now());
+      return;
+    }
+    const freeBytes = await this.fs.getFreeDiskBytes();
+    if (freeBytes < meta.fileSizeBytes + FREE_SPACE_BUFFER_BYTES) {
+      this.callbacks.onStorageFullAlert?.();
+      this.sendNack(meta.id, 'STORAGE_FULL');
+      return;
+    }
+    this.inboundBusy = true;
+    this.activeInbound = {
+      kind: isVideo ? 'video' : 'photo',
+      meta,
+      expectedLocalDirection: 'received',
+      buffer: new Uint8Array(meta.fileSizeBytes),
       receivedBytes: 0,
       tempFileName: null,
       activeWritePromise: null,
@@ -725,6 +1153,9 @@ export class TransferEngine {
       return;
     }
     const { meta, expectedLocalDirection, buffer, receivedBytes } = session;
+    const isPhoto = session.kind === 'photo';
+    const isVideo = session.kind === 'video';
+    const isMedia = isPhoto || isVideo;
 
     // Step 12a: verify byte count in RAM.
     if (receivedBytes !== meta.fileSizeBytes || endFrame.totalBytes !== meta.fileSizeBytes) {
@@ -739,10 +1170,38 @@ export class TransferEngine {
       this.sendNack(meta.id, 'CHECKSUM_MISMATCH');
       return;
     }
+    if (isPhoto) {
+      // Photo moments are canonical JPEG only; reject disguised bytes before disk.
+      if (buffer.byteLength > MAX_PHOTO_INSTANT_BYTES || sniffMediaExtension(buffer) !== 'jpg') {
+        this.abortInboundSession();
+        this.sendNack(meta.id, 'INVALID_FRAME');
+        return;
+      }
+    }
+    if (isVideo) {
+      // Video moments must be MP4 (ftyp) within 1.0–30.0 s and 50 MiB.
+      if (
+        buffer.byteLength > MAX_VIDEO_INSTANT_BYTES ||
+        sniffMediaExtension(buffer) !== 'mp4' ||
+        !Number.isInteger(meta.durationMs) ||
+        meta.durationMs < VIDEO_INSTANT_MIN_MS ||
+        meta.durationMs > VIDEO_INSTANT_MAX_MS
+      ) {
+        this.abortInboundSession();
+        this.sendNack(meta.id, 'INVALID_FRAME');
+        return;
+      }
+    }
 
     // Steps 8 & 13: single write to unique <id>-<nonce>.part -> verify -> atomic move.
     const tempFileName = `${meta.id}-${randomUuidV4()}.part`;
     session.tempFileName = tempFileName;
+    const targetDir = isMedia ? 'kisses' : 'vault';
+    const targetName = isPhoto
+      ? `kiss_${meta.id}.jpg`
+      : isVideo
+        ? `kiss_${meta.id}.mp4`
+        : `${meta.id}.m4a`;
 
     const writeAndCommit = async () => {
       await this.fs.writeBytes('tmp/transfers', tempFileName, buffer);
@@ -758,7 +1217,7 @@ export class TransferEngine {
         // Backgrounded before rename — leave safe cleanup to teardown/cold-start.
         throw new Error('APP_BACKGROUNDED');
       }
-      await this.fs.move('tmp/transfers', tempFileName, 'vault', `${meta.id}.m4a`);
+      await this.fs.move('tmp/transfers', tempFileName, targetDir, targetName);
     };
 
     const writePromise = writeAndCommit();
@@ -767,15 +1226,51 @@ export class TransferEngine {
 
     try {
       await writePromise;
-      // Step 14: single SQLite tx (upsert clip preserving favorites/play count + bump manifest_gen).
       const receivedAt = this.now();
-      await this.db.commitReceivedClip({
-        meta,
-        expectedLocalDirection,
-        localUri: `arsh/vault/${meta.id}.m4a`,
-        receivedAt,
-      });
-      this.callbacks.onClipCommitted?.(meta.id);
+      if (isMedia) {
+        // Moments never touch clips/manifest_gen; commit media row only.
+        const committed = await this.db.commitReceivedMediaInstant({
+          id: meta.id,
+          mediaType: isVideo ? 'video' : 'photo',
+          durationMs: isVideo ? meta.durationMs : 0,
+          isMuted: isVideo ? meta.isMuted === true : false,
+          checksumSha256: meta.checksumSha256,
+          fileSizeBytes: meta.fileSizeBytes,
+          note: meta.memoryNote ?? '',
+          moodTag: normalizeMoodTag(meta.moodTag),
+          timeOfDayTag: normalizeTimeOfDayTag(meta.contextTag, meta.createdAt),
+          createdAtMs: meta.createdAt,
+          receivedAt,
+        });
+        if (!committed) {
+          // A delete-for-both tombstone landed during the inbound write.
+          await this.fs.deleteIfExists(targetDir, targetName);
+          this.activeInbound = null;
+          this.inboundBusy = false;
+          this.lastWritePromise = null;
+          this.sendAck(meta.id, receivedAt);
+          return;
+        }
+        this.callbacks.onPhotoReceived?.(meta.id);
+      } else {
+        // Step 14: single SQLite tx (upsert clip preserving favorites/play count + bump manifest_gen).
+        const committed = await this.db.commitReceivedClip({
+          meta,
+          expectedLocalDirection,
+          localUri: `arsh/vault/${meta.id}.m4a`,
+          receivedAt,
+        });
+        if (!committed) {
+          // A delete-for-both tombstone landed during the inbound write.
+          await this.fs.deleteIfExists(targetDir, targetName);
+          this.activeInbound = null;
+          this.inboundBusy = false;
+          this.lastWritePromise = null;
+          this.sendAck(meta.id, receivedAt);
+          return;
+        }
+        this.callbacks.onClipCommitted?.(meta.id, expectedLocalDirection);
+      }
       this.activeInbound = null;
       this.inboundBusy = false;
       this.lastWritePromise = null;
@@ -787,6 +1282,14 @@ export class TransferEngine {
         return;
       }
       await this.fs.deleteIfExists('tmp/transfers', tempFileName);
+      if (isMedia) {
+        // Do not leave an uncommitted media orphan if SQLite commit failed.
+        try {
+          await this.fs.deleteIfExists('kisses', targetName);
+        } catch {
+          // best effort
+        }
+      }
       this.activeInbound = null;
       this.inboundBusy = false;
       this.lastWritePromise = null;
@@ -794,6 +1297,33 @@ export class TransferEngine {
         this.sendNack(meta.id, 'WRITE_ERROR');
       }
     }
+  }
+
+  private async onRemoteDeleteClip(frame: DeleteClipFrame): Promise<void> {
+    const id = frame.id.toLowerCase();
+    if (this.activeInbound?.meta.id === id) {
+      this.abortInboundSession();
+    }
+    if (!(await this.db.isTombstoned(id))) {
+      try {
+        await this.fs.deleteIfExists('vault', `${id}.m4a`);
+      } catch {
+        // Tombstone still blocks resurrection even if unlink is best-effort.
+      }
+      await this.db.deleteClipLocally(id, frame.deletedAt);
+      this.callbacks.onClipDeleted?.(id);
+    }
+    this.sendAck(id, this.now());
+  }
+
+  private async onRemoteDeleteMoment(frame: DeleteMomentFrame): Promise<void> {
+    const id = frame.id.toLowerCase();
+    if (this.activeInbound?.meta.id === id) {
+      this.abortInboundSession();
+    }
+    await this.db.deleteMediaItemWithTombstone(id, frame.deletedAt, this.fs);
+    this.callbacks.onMediaDeleted?.(id);
+    this.sendAck(id, this.now());
   }
 
   private abortInboundSession(): void {

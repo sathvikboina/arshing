@@ -53,6 +53,7 @@ const EXPECTED_SCHEMA: Record<string, string[]> = {
     'is_clip_locked',
   ],
   deleted_clip_ids: ['id', 'deleted_at'],
+  deleted_media_ids: ['id', 'deleted_at'],
   media_items: [
     'id',
     'media_type',
@@ -68,6 +69,13 @@ const EXPECTED_SCHEMA: Record<string, string[]> = {
     'is_clip_locked',
     'created_at_ms',
     'imported_at_ms',
+    'sync_state',
+    'sent_at',
+    'received_at',
+    'attempt_count',
+    'next_retry_at',
+    'last_error',
+    'is_muted',
   ],
   mix_presets: [
     'id',
@@ -294,7 +302,7 @@ describe('Phase 2 schema v1 -> v2 migration + keepsake metadata', () => {
     await initSchema(raw as never);
     expect(await getSchemaVersion(raw as never)).toBe(SCHEMA_VERSION);
     expect(await columnNames(raw, 'clips')).toEqual(EXPECTED_SCHEMA.clips);
-    expect(MIGRATIONS.map((m) => m.version)).toEqual([2, 3]);
+    expect(MIGRATIONS.map((m) => m.version)).toEqual([2, 3, 4, 5, 6]);
   });
 
   test('migration is idempotent after re-open', async () => {

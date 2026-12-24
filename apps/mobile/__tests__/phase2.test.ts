@@ -327,10 +327,15 @@ describe('Phase 2 playback preferences', () => {
       sleepTimerMinutes: 45,
       sleepFadeOut: false,
       bedsideDim: true,
+      cameraMuted: false,
+      hapticsEnabled: true,
     });
+    // Warm Sunlit Rose Cream is the fallback default while explicit dark-green
+    // selection from Settings remains intact.
     expect(normalizePreferences({ themeMode: 'bogus', sleepTimerMinutes: 7 }).themeMode).toBe(
-      'darkGreen'
+      'sunlitRoseCream'
     );
+    expect(normalizePreferences({ themeMode: 'darkGreen' }).themeMode).toBe('darkGreen');
   });
 
   test('persists updates and reloads from SecureStore', async () => {
@@ -368,6 +373,7 @@ describe('Phase 2 theme, fonts and playback controller integration', () => {
       sunlitRoseCreamTheme: true,
       customFonts: true,
       mediaVault: true,
+      photoInstants: false,
     });
   });
 

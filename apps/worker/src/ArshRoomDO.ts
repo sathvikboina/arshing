@@ -527,6 +527,17 @@ export class ArshRoomDO extends DurableObject<Env> {
     if (template !== 'clip_waiting' && template !== 'partner_here') {
       return { kind: 'err', status: 400, code: 'INVALID_TEMPLATE' };
     }
+    // Moments notification copy: "New moment from [Name]". The sender sends
+    // only their own display name (sanitized, bounded); it is never logged or
+    // stored. Template remains an allowlist so arbitrary text cannot be pushed.
+    const rawSenderName =
+      template === 'clip_waiting' && typeof input.payload.senderName === 'string'
+        ? input.payload.senderName
+        : '';
+    const senderName = rawSenderName
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, 40);
     return this.ctx.storage.transactionSync((): TxResult => {
       const room = this.getRoom();
       const auth = this.verifyThreeWay(room, input.deviceId, input.derivedTokenHash);
@@ -535,7 +546,12 @@ export class ArshRoomDO extends DurableObject<Env> {
       if (!this.consumeQuota('push', 15, MS_HR, now)) {
         return { kind: 'err', status: 429, code: 'RATE_LIMITED' };
       }
-      return { kind: 'ok', status: 200, body: {}, external: { type: 'push', payload: { template, pushToken } } };
+      return {
+        kind: 'ok',
+        status: 200,
+        body: {},
+        external: { type: 'push', payload: { template, pushToken, senderName } },
+      };
     });
   }
 
@@ -554,9 +570,13 @@ export class ArshRoomDO extends DurableObject<Env> {
   }
 
   private async executePushFetch(payload: Record<string, unknown>): Promise<Response> {
+    const senderName =
+      typeof payload.senderName === 'string' ? payload.senderName.trim() : '';
     const body =
       payload.template === 'clip_waiting'
-        ? this.env.PUSH_BODY_CLIP_WAITING
+        ? senderName
+          ? `New moment from ${senderName}`
+          : this.env.PUSH_BODY_CLIP_WAITING
         : this.env.PUSH_BODY_PARTNER_HERE;
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (this.env.EXPO_ACCESS_TOKEN) headers.Authorization = `Bearer ${this.env.EXPO_ACCESS_TOKEN}`;

@@ -48,7 +48,12 @@ const config: ExpoConfig = {
     // out of the AAB so every packaged .so passes the 16 KB ELF gate (Test AN).
     ['expo-sqlite', { withSQLiteVecExtension: false }],
     'expo-audio',
-    ['expo-camera', { cameraPermission: BRAND.copy.cameraPermission }],
+    // Moments: camera capture plus muted/unmuted short video. The explicit
+    // RECORD_AUDIO declaration above is shared with voice Kisses.
+    [
+      'expo-camera',
+      { cameraPermission: BRAND.copy.cameraPermission, recordAudioAndroid: true },
+    ],
   ],
   extra: {
     privacyPolicyUrl: BRAND.privacyPolicyUrl,

@@ -16,16 +16,24 @@ export interface AppPreferences {
   sleepTimerMinutes: number;
   sleepFadeOut: boolean;
   bedsideDim: boolean;
+  /** Phase 3.1 Moments: remember last mic mute choice for video capture. */
+  cameraMuted: boolean;
+  /** Warm haptics toggle (default on). */
+  hapticsEnabled: boolean;
 }
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
-  themeMode: 'darkGreen',
+  // Warm Sunlit Rose Cream is the default; V1 dark green remains one tap away
+  // in Settings and is preserved when explicitly chosen.
+  themeMode: 'sunlitRoseCream',
   shakeToPlayEnabled: true,
   appLocked: false,
   sleepPauseGapSec: 2,
   sleepTimerMinutes: 30,
   sleepFadeOut: true,
   bedsideDim: false,
+  cameraMuted: false,
+  hapticsEnabled: true,
 };
 
 export function normalizePreferences(raw: unknown): AppPreferences {
@@ -37,7 +45,7 @@ export function normalizePreferences(raw: unknown): AppPreferences {
     DEFAULT_PREFERENCES.sleepTimerMinutes
   );
   return {
-    themeMode: o.themeMode === 'sunlitRoseCream' ? 'sunlitRoseCream' : 'darkGreen',
+    themeMode: o.themeMode === 'darkGreen' ? 'darkGreen' : 'sunlitRoseCream',
     shakeToPlayEnabled:
       typeof o.shakeToPlayEnabled === 'boolean'
         ? o.shakeToPlayEnabled
@@ -59,6 +67,12 @@ export function normalizePreferences(raw: unknown): AppPreferences {
       typeof o.sleepFadeOut === 'boolean' ? o.sleepFadeOut : DEFAULT_PREFERENCES.sleepFadeOut,
     bedsideDim:
       typeof o.bedsideDim === 'boolean' ? o.bedsideDim : DEFAULT_PREFERENCES.bedsideDim,
+    cameraMuted:
+      typeof o.cameraMuted === 'boolean' ? o.cameraMuted : DEFAULT_PREFERENCES.cameraMuted,
+    hapticsEnabled:
+      typeof o.hapticsEnabled === 'boolean'
+        ? o.hapticsEnabled
+        : DEFAULT_PREFERENCES.hapticsEnabled,
   };
 }
 
