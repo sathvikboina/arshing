@@ -1,12 +1,13 @@
 import { DurableObject } from 'cloudflare:workers';
 import { constantTimeEqualHex, jsonResponse } from './helpers';
+import { mintTurnCredentials } from './turn';
 
 export interface Env {
   ROOM_DO: DurableObjectNamespace<ArshRoomDO>;
   REGISTER_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> };
   CLAIM_LIMITER?: { limit: (opts: { key: string }) => Promise<{ success: boolean }> };
-  TURN_USERNAME?: string;
-  TURN_PASSWORD?: string;
+  TURN_KEY_ID?: string;
+  TURN_API_TOKEN?: string;
   EXPO_ACCESS_TOKEN?: string;
   PUSH_TITLE: string;
   PUSH_BODY_CLIP_WAITING: string;
@@ -539,21 +540,16 @@ export class ArshRoomDO extends DurableObject<Env> {
   }
 
   private async executeTurnFetch(): Promise<Response> {
-    if (!this.env.TURN_USERNAME || !this.env.TURN_PASSWORD) {
-      return jsonResponse(503, { error: 'TURN_UNCONFIGURED' });
+    // Short-lived Cloudflare Calls credentials; static ExpressTURN secrets are
+    // no longer accepted or exposed. The quota was already consumed atomically
+    // in handleTurnReserve and is never refunded on failure.
+    const minted = await mintTurnCredentials(this.env);
+    if (!minted.ok) {
+      return jsonResponse(minted.status, { error: minted.error });
     }
     return jsonResponse(200, {
-      iceServers: [
-        { urls: 'stun:stun.cloudflare.com:3478' },
-        {
-          urls: [
-            'turn:free.expressturn.com:3478?transport=udp',
-            'turn:free.expressturn.com:3478?transport=tcp',
-          ],
-          username: this.env.TURN_USERNAME,
-          credential: this.env.TURN_PASSWORD,
-        },
-      ],
+      iceServers: minted.iceServers,
+      ttlSeconds: minted.ttlSeconds,
     });
   }
 
