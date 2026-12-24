@@ -5,7 +5,28 @@ on:
   workflow_dispatch:
 
 jobs:
+  verify-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install & test worker
+        working-directory: apps/worker
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - name: Install & test mobile
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
   build-and-verify-16kb:
+    needs: verify-tests
     runs-on: ubuntu-latest
     defaults:
       run:
