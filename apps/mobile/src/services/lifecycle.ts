@@ -108,13 +108,13 @@ export async function runColdStartRecovery(deps: LifecycleDeps): Promise<void> {
 
   // Step 3: Vault / SQLite orphan reconciliation.
   const rows = await deps.getAllClipIdsAndPresentState();
-  const rowMap = new Map(rows.map((r) => [r.id, r.audio_state]));
+  const rowMap = new Map(rows.map((r) => [r.id.toLowerCase(), r.audio_state]));
   const vaultFiles = await deps.fs.list('vault');
-  const vaultSet = new Set(vaultFiles.map((f) => f.name));
+  const vaultSet = new Set(vaultFiles.map((f) => f.name.toLowerCase()));
 
   for (const file of vaultFiles) {
     const match = UUID_M4A_RE.exec(file.name);
-    const clipId = match?.[1];
+    const clipId = match?.[1]?.toLowerCase();
 
     // Invalid filename, zero-byte, or oversized -> quarantine with 'invalid_' prefix.
     if (!clipId || !isSafeUuidV4(clipId) || file.sizeBytes < 1 || file.sizeBytes > MAX_AUDIO_FILE_BYTES) {
@@ -125,7 +125,7 @@ export async function runColdStartRecovery(deps: LifecycleDeps): Promise<void> {
     // Valid UUIDv4 .m4a with no SQLite row (crash between rename & commit):
     // NEVER auto-delete; preserve in quarantine for manifest auto-relink.
     if (!rowMap.has(clipId) && !(await deps.isTombstoned(clipId))) {
-      await deps.fs.move('vault', file.name, 'quarantine', file.name);
+      await deps.fs.move('vault', file.name, 'quarantine', `${clipId}.m4a`);
     }
   }
 
@@ -139,7 +139,7 @@ export async function runColdStartRecovery(deps: LifecycleDeps): Promise<void> {
 
   // SQLite rows claiming 'present' whose file vanished -> 'missing' so MANIFEST_SYNC heals them.
   for (const r of rows) {
-    if (r.audio_state === 'present' && !vaultSet.has(`${r.id}.m4a`)) {
+    if (r.audio_state === 'present' && !vaultSet.has(`${r.id.toLowerCase()}.m4a`)) {
       await deps.markClipAudioMissing(r.id);
     }
   }

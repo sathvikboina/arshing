@@ -118,9 +118,7 @@ export class SyncSession {
     if (this.isOfferer) {
       const dc = pc.createDataChannel(DATA_CHANNEL_LABEL, { ordered: true });
       this.attachDataChannel(dc);
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      await this.opts.sendSignal({ kind: 'offer', sdp: offer.sdp });
+      await this.sendOffer(pc);
     } else {
       pc.addEventListener('datachannel', (event: any) => {
         const channel = event?.channel;
@@ -128,6 +126,34 @@ export class SyncSession {
           this.attachDataChannel(channel);
         }
       });
+    }
+  }
+
+  private async sendOffer(pc: RTCPeerConnection): Promise<void> {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await this.opts.sendSignal({ kind: 'offer', sdp: offer.sdp });
+  }
+
+  /**
+   * Re-emits the current local offer (or creates one) when Supabase Presence
+   * reports the peer came online while we are still waiting for an answer.
+   * Supabase Broadcast is ephemeral (ack: false), so a late-joining answerer
+   * otherwise misses the initial offer.
+   */
+  async reofferIfIdle(): Promise<void> {
+    if (this.closed || !this.isOfferer) return;
+    const pc = this.pc;
+    if (!pc || this.dc?.readyState === 'open' || pc.remoteDescription) return;
+    try {
+      const localSdp = pc.localDescription?.sdp;
+      if (localSdp) {
+        await this.opts.sendSignal({ kind: 'offer', sdp: localSdp });
+      } else {
+        await this.sendOffer(pc);
+      }
+    } catch {
+      // Best-effort re-offer; next presence sync or foreground retries.
     }
   }
 
@@ -210,7 +236,9 @@ export class SyncSession {
       pairingVersion: this.opts.pairingVersion,
       verificationState,
       manifestGen: this.opts.manifestGen,
-      pushToken: this.opts.pushToken,
+      // Push tokens are account routing identifiers. They are disclosed only
+      // after both devices have verified the safety code.
+      pushToken: verificationState === 'verified' ? this.opts.pushToken : null,
     };
     this.sendJson(frame);
   }
@@ -370,7 +398,10 @@ export class SyncSession {
       return;
     }
     const nextState = await this.opts.onRemoteConfirmed();
-    if (nextState === 'verified') this.opts.onVerified?.();
+    if (nextState === 'verified') {
+      this.opts.onVerified?.();
+      await this.sendProfileSync();
+    }
   }
 
   /** Best-effort teardown on AppState !== 'active' (spec §9.1). */

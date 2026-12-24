@@ -116,6 +116,18 @@ export const RETRYABLE_NACKS: ReadonlySet<NackReason> = new Set<NackReason>([
   'UNEXPECTED_CHUNK',
 ]);
 
+const VALID_NACK_REASONS: ReadonlySet<string> = new Set<NackReason>([
+  'CHECKSUM_MISMATCH',
+  'SIZE_MISMATCH',
+  'SIZE_EXCEEDED',
+  'WRITE_ERROR',
+  'STORAGE_FULL',
+  'ID_CONFLICT',
+  'UNEXPECTED_CHUNK',
+  'INVALID_FRAME',
+  'PAIRING_UNVERIFIED',
+]);
+
 /** Backoff 5s -> 15s -> 45s -> 120s; null means failed (5th attempt exhausted). */
 export function computeNextRetryMs(
   attemptCountAfterIncrement: number,
@@ -298,6 +310,7 @@ export class TransferEngine {
     const abort = new AbortController();
     this.outboundAbort = abort;
     let ranJob = false;
+    let shouldContinue = true;
 
     try {
       if ((await this.db.getVerificationState()) !== 'verified') return;
@@ -308,22 +321,23 @@ export class TransferEngine {
       if (!job) return;
       ranJob = true;
       this.activeOutboundClipId = job.clipId;
-      await this.runSingleOutbound(job, abort.signal);
+      shouldContinue = await this.runSingleOutbound(job, abort.signal);
     } catch (err) {
+      shouldContinue = false;
       console.warn('[arsh] outbound send failed', err instanceof Error ? err.message : 'unknown');
     } finally {
       this.outboundAbort = null;
       this.activeOutboundClipId = null;
       this.outboundBusy = false;
-      if (ranJob && this.syncAllowed && this.dc?.readyState === 'open') {
+      if (ranJob && shouldContinue && this.syncAllowed && this.dc?.readyState === 'open') {
         void this.pumpOutbound();
       }
     }
   }
 
-  private async runSingleOutbound(job: OutboundJob, signal: AbortSignal): Promise<void> {
+  private async runSingleOutbound(job: OutboundJob, signal: AbortSignal): Promise<boolean> {
     const row = await this.db.getClipById(job.clipId);
-    if (!row) return;
+    if (!row) return true;
 
     // Step 2: mark 'sending' strictly for live outbound sends — never a received resync row.
     if (!job.isResync && row.direction === 'sent') {
@@ -331,7 +345,7 @@ export class TransferEngine {
     }
 
     if (row.audio_state !== 'present' || !row.local_uri) {
-      return;
+      return true;
     }
 
     // Step 3: verify disk existence & size bounds.
@@ -346,7 +360,7 @@ export class TransferEngine {
       } else {
         await this.db.markMissingFile(row.id);
       }
-      return;
+      return true;
     }
 
     const originDirection: OriginDirection =
@@ -371,49 +385,57 @@ export class TransferEngine {
       if (!job.isResync && row.direction === 'sent') {
         await this.db.resetSendingToQueued();
       }
-      return;
+      return false;
     }
 
     // Step 5: transmit CLIP_META and arm 10s response/ACK guard.
     const ackPromise = this.waitForAckOrNack(row.id, this.ackTimeoutMs());
-    this.sendJson(meta);
+    try {
+      this.sendJson(meta);
 
-    // Steps 9 & 10: stream <= 16 KB binary frames with cooperative backpressure.
-    let offset = 0;
-    while (offset < bytes.byteLength) {
-      if (signal.aborted || !this.dc || this.dc.readyState !== 'open') {
-        this.resolveAckWaiter({ kind: 'aborted' });
-        return;
-      }
-      if (this.ackWaiter === null) {
-        // Early ACK (duplicate/tombstone/reclaimed) or early NACK already arrived.
-        break;
-      }
-      if (this.dc.bufferedAmount > DC_BUFFERED_PAUSE_THRESHOLD) {
-        const drained = await this.waitForBackpressure(this.dc, signal);
-        if (!drained) {
+      // Steps 9 & 10: stream <= 16 KB binary frames with cooperative backpressure.
+      let offset = 0;
+      while (offset < bytes.byteLength) {
+        if (signal.aborted || !this.dc || this.dc.readyState !== 'open') {
           this.resolveAckWaiter({ kind: 'aborted' });
-          return;
+          break;
         }
-        if (signal.aborted || this.ackWaiter === null) continue;
+        if (this.ackWaiter === null) {
+          // Early ACK (duplicate/tombstone/reclaimed) or early NACK already arrived.
+          break;
+        }
+        if (this.dc.bufferedAmount > DC_BUFFERED_PAUSE_THRESHOLD) {
+          const drained = await this.waitForBackpressure(this.dc, signal);
+          if (!drained) {
+            this.resolveAckWaiter({ kind: 'aborted' });
+            break;
+          }
+          if (signal.aborted || this.ackWaiter === null) continue;
+        }
+        const end = Math.min(offset + MAX_AUDIO_CHUNK_BYTES, bytes.byteLength);
+        const frame = encodeBinaryAudioFrame(row.id, bytes.subarray(offset, end));
+        this.dc.send(frame);
+        offset = end;
       }
-      const end = Math.min(offset + MAX_AUDIO_CHUNK_BYTES, bytes.byteLength);
-      const frame = encodeBinaryAudioFrame(row.id, bytes.subarray(offset, end));
-      this.dc.send(frame);
-      offset = end;
-    }
 
-    // Step 11: send CLIP_END only if still awaiting final ACK.
-    if (this.ackWaiter && this.dc && this.dc.readyState === 'open' && !signal.aborted) {
-      const endFrame: ClipEndFrame = {
-        type: 'CLIP_END',
-        v: WIRE_PROTOCOL_VERSION,
-        id: row.id,
-        totalBytes: bytes.byteLength,
-        checksumSha256: row.checksum_sha256,
-      };
-      this.resetAckTimer(row.id, this.ackTimeoutMs());
-      this.sendJson(endFrame);
+      // Step 11: send CLIP_END only if still awaiting final ACK.
+      if (this.ackWaiter && this.dc && this.dc.readyState === 'open' && !signal.aborted) {
+        const endFrame: ClipEndFrame = {
+          type: 'CLIP_END',
+          v: WIRE_PROTOCOL_VERSION,
+          id: row.id,
+          totalBytes: bytes.byteLength,
+          checksumSha256: row.checksum_sha256,
+        };
+        this.resetAckTimer(row.id, this.ackTimeoutMs());
+        this.sendJson(endFrame);
+      }
+    } catch {
+      this.resolveAckWaiter({ kind: 'aborted' });
+      if (!job.isResync && row.direction === 'sent') {
+        await this.db.resetSendingToQueued();
+      }
+      return false;
     }
 
     // Step 16: handle terminal ACK / NACK / timeout.
@@ -423,14 +445,20 @@ export class TransferEngine {
         await this.db.markDeliveredIfSent(row.id, outcome.receivedAt);
       }
       // Sender ALWAYS retains its original local .m4a copy.
-      return;
+      return true;
     }
 
-    if (outcome.kind === 'aborted' || job.isResync || row.direction !== 'sent') return;
+    if (outcome.kind === 'aborted') {
+      if (!job.isResync && row.direction === 'sent') {
+        await this.db.resetSendingToQueued();
+      }
+      return false;
+    }
+    if (job.isResync || row.direction !== 'sent') return true;
 
     if (outcome.kind === 'timeout') {
       await this.db.scheduleRetryOrFail(row.id, 'ACK_TIMEOUT', true, undefined, this.now());
-      return;
+      return true;
     }
 
     if (outcome.reason === 'STORAGE_FULL') {
@@ -444,9 +472,11 @@ export class TransferEngine {
         this.repeatedInvalidFrames += 1;
         if (this.repeatedInvalidFrames >= 3) {
           this.callbacks.onCloseChannel?.('REPEATED_INVALID_FRAME');
+          return false;
         }
       }
     }
+    return true;
   }
 
   private waitForBackpressure(dc: SyncDataChannel, signal: AbortSignal): Promise<boolean> {
@@ -521,6 +551,13 @@ export class TransferEngine {
     return task;
   }
 
+  /** Fast path when the transport already decoded the binary frame header. */
+  handleDecodedBinaryFrame(clipId: string, payload: Uint8Array): Promise<void> {
+    const task = this.inboundQueue.then(() => this.processDecodedChunk(clipId, payload));
+    this.inboundQueue = task.catch(() => undefined);
+    return task;
+  }
+
   private async processControlFrame(frame: ControlFrame): Promise<void> {
     if (!frame || typeof frame !== 'object') return;
     switch (frame.type) {
@@ -533,7 +570,8 @@ export class TransferEngine {
         if (
           this.ackWaiter &&
           (frame.id === null || this.ackWaiter.clipId === frame.id) &&
-          typeof frame.reason === 'string'
+          typeof frame.reason === 'string' &&
+          VALID_NACK_REASONS.has(frame.reason)
         ) {
           this.resolveAckWaiter({ kind: 'nack', reason: frame.reason });
         }
@@ -570,67 +608,68 @@ export class TransferEngine {
       this.sendNack(isSafeUuidV4(badId) ? badId : null, 'INVALID_FRAME');
       return;
     }
+    const normalizedMeta: ClipMetaFrame = { ...meta, id: meta.id.toLowerCase() };
     if (this.inboundBusy) {
-      this.sendNack(meta.id, 'UNEXPECTED_CHUNK');
+      this.sendNack(normalizedMeta.id, 'UNEXPECTED_CHUNK');
       return;
     }
 
     // Section 7.4: Strict 4-Step Validated Duplicate Guard (exact order!).
 
     // Step 1: Directional tombstone blocks resurrection — reply ACK immediately.
-    if (await this.db.isTombstoned(meta.id)) {
-      this.sendAck(meta.id, this.now());
+    if (await this.db.isTombstoned(normalizedMeta.id)) {
+      this.sendAck(normalizedMeta.id, this.now());
       return;
     }
 
     // Step 2: Direction & checksum compatibility check.
     const expectedLocalDirection: 'sent' | 'received' =
-      meta.originDirection === 'originally_from_peer' ? 'sent' : 'received';
-    const existing = await this.db.getClipById(meta.id);
+      normalizedMeta.originDirection === 'originally_from_peer' ? 'sent' : 'received';
+    const existing = await this.db.getClipById(normalizedMeta.id);
     if (existing) {
       if (
         existing.direction !== expectedLocalDirection ||
-        existing.checksum_sha256 !== meta.checksumSha256
+        existing.checksum_sha256 !== normalizedMeta.checksumSha256
       ) {
-        this.sendNack(meta.id, 'ID_CONFLICT');
+        this.sendNack(normalizedMeta.id, 'ID_CONFLICT');
         return;
       }
       // Step 3: Intentional reclaim is never re-downloaded.
       if (existing.audio_state === 'reclaimed') {
-        this.sendAck(meta.id, this.now());
+        this.sendAck(normalizedMeta.id, this.now());
         return;
       }
       // Step 4: Verify actual disk bytes before ACKing a 'present' row.
       if (existing.audio_state === 'present') {
-        const fileName = `${meta.id}.m4a`;
+        const fileName = `${normalizedMeta.id}.m4a`;
         const stat = await this.fs.stat('vault', fileName);
-        if (stat && stat.sizeBytes === meta.fileSizeBytes) {
+        if (stat && stat.sizeBytes === normalizedMeta.fileSizeBytes) {
           const diskHash = await this.fs.sha256Hex('vault', fileName);
-          if (diskHash === meta.checksumSha256) {
-            this.sendAck(meta.id, this.now());
+          if (diskHash === normalizedMeta.checksumSha256) {
+            this.sendAck(normalizedMeta.id, this.now());
             return;
           }
         }
         // Absent or corrupted — remove bad file, flip missing, fall through to repair.
         await this.fs.deleteIfExists('vault', fileName);
-        await this.db.markClipAudioMissing(meta.id);
+        await this.db.markClipAudioMissing(normalizedMeta.id);
       }
     }
 
     // Step 7: Free app-private storage >= fileSizeBytes + 10 MB buffer.
     const freeBytes = await this.fs.getFreeDiskBytes();
-    if (freeBytes < meta.fileSizeBytes + FREE_SPACE_BUFFER_BYTES) {
+    if (freeBytes < normalizedMeta.fileSizeBytes + FREE_SPACE_BUFFER_BYTES) {
       this.callbacks.onStorageFullAlert?.();
-      this.sendNack(meta.id, 'STORAGE_FULL');
+      this.sendNack(normalizedMeta.id, 'STORAGE_FULL');
       return;
     }
 
     // Allocate one exact RAM buffer (<= 256 KB); zero .part churn until CLIP_END verifies.
     this.inboundBusy = true;
     this.activeInbound = {
-      meta,
+      meta: normalizedMeta,
       expectedLocalDirection,
-      buffer: new Uint8Array(meta.fileSizeBytes),
+      buffer: new Uint8Array(normalizedMeta.fileSizeBytes),
       receivedBytes: 0,
       tempFileName: null,
       activeWritePromise: null,
@@ -645,28 +684,39 @@ export class TransferEngine {
       this.sendNack(null, 'INVALID_FRAME');
       return;
     }
-    const session = this.activeInbound;
-    if (!session || session.aborted || session.meta.id !== decoded.clipId) {
-      if (session && !session.aborted) this.abortInboundSession();
-      this.sendNack(decoded.clipId, 'UNEXPECTED_CHUNK');
+    this.processDecodedChunk(decoded.clipId, decoded.payload);
+  }
+
+  private processDecodedChunk(rawClipId: string, payload: Uint8Array): void {
+    if (!isSafeUuidV4(rawClipId) || payload.byteLength < 1 || payload.byteLength > MAX_AUDIO_CHUNK_BYTES) {
+      this.abortInboundSession();
+      this.sendNack(null, 'INVALID_FRAME');
       return;
     }
-    const nextSize = session.receivedBytes + decoded.payload.byteLength;
+    const clipId = rawClipId.toLowerCase();
+    const session = this.activeInbound;
+    if (!session || session.aborted || session.meta.id !== clipId) {
+      if (session && !session.aborted) this.abortInboundSession();
+      this.sendNack(clipId, 'UNEXPECTED_CHUNK');
+      return;
+    }
+    const nextSize = session.receivedBytes + payload.byteLength;
     if (nextSize > session.meta.fileSizeBytes) {
       // Duplicate or extra chunk — abort immediately without touching disk.
-      const clipId = session.meta.id;
+      const id = session.meta.id;
       this.abortInboundSession();
-      this.sendNack(clipId, 'SIZE_EXCEEDED');
+      this.sendNack(id, 'SIZE_EXCEEDED');
       return;
     }
-    session.buffer.set(decoded.payload, session.receivedBytes);
+    session.buffer.set(payload, session.receivedBytes);
     session.receivedBytes = nextSize;
   }
 
   private async onClipEnd(endFrame: ClipEndFrame): Promise<void> {
     const session = this.activeInbound;
-    if (!session || session.aborted || session.meta.id !== endFrame?.id) {
-      this.sendNack(isSafeUuidV4(endFrame?.id) ? endFrame.id : null, 'UNEXPECTED_CHUNK');
+    const endId = typeof endFrame?.id === 'string' ? endFrame.id.toLowerCase() : null;
+    if (!session || session.aborted || session.meta.id !== endId) {
+      this.sendNack(isSafeUuidV4(endId) ? endId : null, 'UNEXPECTED_CHUNK');
       return;
     }
     if (!isValidClipEnd(endFrame)) {

@@ -40,6 +40,10 @@ export interface RestoreOutcome {
 
 const JOURNAL_NAME = 'journal.json';
 const JOURNAL_TMP = 'journal.json.tmp';
+const CLIPS_STAGING_NAME = 'clips.json';
+const CLIPS_STAGING_TMP = 'clips.json.tmp';
+const TOMBSTONES_STAGING_NAME = 'tombstones.json';
+const TOMBSTONES_STAGING_TMP = 'tombstones.json.tmp';
 const RESTORE_TMP_SUFFIX = '.restore.tmp';
 
 function vaultTmpName(id: string): string {
@@ -130,9 +134,50 @@ function expectedChecksums(clips: BackupPayload['clips'] | undefined): Map<strin
   return map;
 }
 
+async function writeStagingJson(
+  fs: FileStore,
+  tmpName: string,
+  targetName: string,
+  data: unknown
+): Promise<void> {
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  await fs.writeBytes('restore_staging', tmpName, bytes);
+  await fs.move('restore_staging', tmpName, 'restore_staging', targetName);
+}
+
+async function readStagingJson<T>(fs: FileStore, name: string): Promise<T | null> {
+  try {
+    if (!(await fs.exists('restore_staging', name))) return null;
+    const raw = await fs.readBytes('restore_staging', name);
+    return JSON.parse(new TextDecoder().decode(raw)) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function loadJournalMetadata(
+  fs: FileStore,
+  journal: RestoreJournal
+): Promise<{ clips: BackupPayload['clips'] | null; tombstones: BackupPayload['tombstones'] }> {
+  // Prefer sidecar staging files (keeps journal.json tiny across per-file writes),
+  // falling back to inline journal fields for backwards compatibility.
+  const clips =
+    journal.clips ?? (await readStagingJson<BackupPayload['clips']>(fs, CLIPS_STAGING_NAME));
+  const tombstones =
+    journal.tombstones ??
+    (await readStagingJson<BackupPayload['tombstones']>(fs, TOMBSTONES_STAGING_NAME)) ??
+    [];
+  return { clips: Array.isArray(clips) ? clips : null, tombstones: Array.isArray(tombstones) ? tombstones : [] };
+}
+
 /** Verifies every extracted staging file still matches the journal metadata. */
-async function stagingIntact(fs: FileStore, journal: RestoreJournal): Promise<boolean> {
-  const sums = expectedChecksums(journal.clips);
+async function stagingIntact(
+  fs: FileStore,
+  journal: RestoreJournal,
+  clips: BackupPayload['clips'] | null
+): Promise<boolean> {
+  if (!clips) return false;
+  const sums = expectedChecksums(clips);
   for (const id of journal.extractedIds) {
     if (!(await fs.exists('restore_staging', `${id}.m4a`))) return false;
     const expected = sums.get(id.toLowerCase());
@@ -153,10 +198,11 @@ async function stagingIntact(fs: FileStore, journal: RestoreJournal): Promise<bo
  */
 async function copyExtractedToVault(
   fs: FileStore,
-  journal: RestoreJournal
+  journal: RestoreJournal,
+  clips: BackupPayload['clips']
 ): Promise<void> {
   const preExisting = new Set(journal.preExistingVaultIds.map((x) => x.toLowerCase()));
-  const sums = expectedChecksums(journal.clips);
+  const sums = expectedChecksums(clips);
   for (const id of journal.extractedIds) {
     const lower = id.toLowerCase();
     if (preExisting.has(lower)) continue;
@@ -177,9 +223,13 @@ async function copyExtractedToVault(
   }
 }
 
-async function verifyCopiedFiles(fs: FileStore, journal: RestoreJournal): Promise<void> {
+async function verifyCopiedFiles(
+  fs: FileStore,
+  journal: RestoreJournal,
+  clips: BackupPayload['clips']
+): Promise<void> {
   const preExisting = new Set(journal.preExistingVaultIds.map((x) => x.toLowerCase()));
-  const sums = expectedChecksums(journal.clips);
+  const sums = expectedChecksums(clips);
   for (const id of journal.extractedIds) {
     const lower = id.toLowerCase();
     if (preExisting.has(lower)) continue;
@@ -197,10 +247,11 @@ async function verifyCopiedFiles(fs: FileStore, journal: RestoreJournal): Promis
 async function commitMetadata(
   fs: FileStore,
   db: ArshDbApi,
-  journal: RestoreJournal
+  clips: BackupPayload['clips'] | null,
+  tombstones: BackupPayload['tombstones']
 ): Promise<void> {
-  if (!journal.clips) throw new ArshbakError('INVALID_HEADER', 'JOURNAL_MISSING_CLIPS');
-  await db.commitRestoredMetadata(journal.clips, journal.tombstones ?? [], fs);
+  if (!clips) throw new ArshbakError('INVALID_HEADER', 'JOURNAL_MISSING_CLIPS');
+  await db.commitRestoredMetadata(clips, tombstones, fs);
 }
 
 /**
@@ -254,21 +305,28 @@ export async function restoreFromArshbak(
       await fs.writeBytes('restore_staging', `${lower}.m4a`, bytes);
       journal.extractedIds.push(lower);
     }
-    journal.clips = payload.clips;
-    journal.tombstones = payload.tombstones;
+    // Persist clips/tombstones once in sidecar staging files so per-file journal
+    // updates stay O(1) instead of rewriting large metadata on every copied clip.
+    await writeStagingJson(fs, CLIPS_STAGING_TMP, CLIPS_STAGING_NAME, payload.clips);
+    await writeStagingJson(
+      fs,
+      TOMBSTONES_STAGING_TMP,
+      TOMBSTONES_STAGING_NAME,
+      payload.tombstones
+    );
     journal.stage = 'prepared';
     await writeJournal(fs, journal);
 
     journal.stage = 'copying_files';
     await writeJournal(fs, journal);
-    await copyExtractedToVault(fs, journal);
+    await copyExtractedToVault(fs, journal, payload.clips);
     await deleteVaultRestoreTmp(fs);
 
     journal.stage = 'files_copied';
     await writeJournal(fs, journal);
-    await verifyCopiedFiles(fs, journal);
+    await verifyCopiedFiles(fs, journal, payload.clips);
 
-    await commitMetadata(fs, db, journal);
+    await commitMetadata(fs, db, payload.clips, payload.tombstones);
     committed = true;
     journal.stage = 'db_committed';
     await writeJournal(fs, journal);
@@ -335,17 +393,18 @@ export async function recoverRestoreJournal(
   // Case 5: interrupted copy (prepared / copying_files).
   if (journal.stage === 'prepared' || journal.stage === 'copying_files') {
     await deleteVaultRestoreTmp(fs);
-    if (await stagingIntact(fs, journal)) {
+    const { clips, tombstones } = await loadJournalMetadata(fs, journal);
+    if (clips && (await stagingIntact(fs, journal, clips))) {
       let committed = false;
       try {
         journal.stage = 'copying_files';
         await writeJournal(fs, journal);
-        await copyExtractedToVault(fs, journal);
+        await copyExtractedToVault(fs, journal, clips);
         await deleteVaultRestoreTmp(fs);
         journal.stage = 'files_copied';
         await writeJournal(fs, journal);
-        await verifyCopiedFiles(fs, journal);
-        await commitMetadata(fs, db, journal);
+        await verifyCopiedFiles(fs, journal, clips);
+        await commitMetadata(fs, db, clips, tombstones);
         committed = true;
         journal.stage = 'db_committed';
         await writeJournal(fs, journal);
@@ -374,8 +433,10 @@ export async function recoverRestoreJournal(
   if (journal.stage === 'files_copied') {
     let committed = false;
     try {
-      await verifyCopiedFiles(fs, journal);
-      await commitMetadata(fs, db, journal);
+      const { clips, tombstones } = await loadJournalMetadata(fs, journal);
+      if (!clips) throw new ArshbakError('INVALID_HEADER', 'JOURNAL_MISSING_CLIPS');
+      await verifyCopiedFiles(fs, journal, clips);
+      await commitMetadata(fs, db, clips, tombstones);
       committed = true;
       journal.stage = 'db_committed';
       await writeJournal(fs, journal);

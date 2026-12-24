@@ -323,4 +323,73 @@ describe('AH: orphaned Vault file recovery', () => {
     expect(await fs.exists('vault', `${orphanId}.m4a`)).toBe(true);
     expect(await fs.exists('quarantine', `${orphanId}.m4a`)).toBe(false);
   });
+
+  test('reclaim marks SQLite reclaimed even if file deletion fails', async () => {
+    const phone = await makePhone('Phone');
+    const { fs } = makeIsolatedFileStore();
+    const seeded = await seedSentClip(phone, fs);
+    const failingFs = {
+      ...fs,
+      deleteIfExists: async () => {
+        throw new Error('EIO');
+      },
+    };
+    const count = await phone.api.reclaimClipsOlderThan(Date.now() + 1_000, failingFs);
+    expect(count).toBe(1);
+    const row = await phone.api.getClipById(seeded.id);
+    expect(row?.audio_state).toBe('reclaimed');
+    expect(row?.local_uri).toBeNull();
+  });
+
+  test('sidecar metadata recovery works when clips.json/tombstones.json live outside journal.json', async () => {
+    const phone = await makePhone('Phone');
+    const { fs } = makeIsolatedFileStore();
+    const newId = randomUuidV4();
+    const newBytes = new Uint8Array([7, 8, 9, 10]);
+    const meta = clipMeta(newId, newBytes);
+
+    await fs.writeBytes('vault', `${newId}.m4a`, newBytes);
+    await fs.writeBytes(
+      'restore_staging',
+      'clips.json',
+      new TextEncoder().encode(JSON.stringify([meta]))
+    );
+    await fs.writeBytes('restore_staging', 'tombstones.json', new TextEncoder().encode('[]'));
+    await writeJournal(fs, {
+      version: 1,
+      stage: 'files_copied',
+      createdAt: Date.now(),
+      preExistingVaultIds: [],
+      extractedIds: [newId],
+      copiedUncommittedIds: [newId],
+    });
+
+    const outcome = await recoverRestoreJournal(fs, phone.api);
+    expect(outcome.stage).toBe('db_committed');
+    expect((await phone.api.getClipById(newId))?.audio_state).toBe('present');
+    expect(await fs.list('restore_staging')).toHaveLength(0);
+  });
+
+  test('upsertCoupleProfile resets partner_safety_confirmed on re-pair', async () => {
+    const phone = await makePhone('Phone');
+    await phone.api.upsertCoupleProfile({
+      myName: 'A',
+      partnerName: 'Old',
+      partnerDeviceId: randomUuidV4(),
+      pairingVersion: 1,
+      verificationState: 'unverified',
+    });
+    await phone.api.applyPartnerSafetyConfirm();
+    expect((await phone.api.getCoupleProfile())?.partner_safety_confirmed).toBe(1);
+
+    await phone.api.upsertCoupleProfile({
+      myName: 'A',
+      partnerName: 'New',
+      partnerDeviceId: randomUuidV4(),
+      pairingVersion: 2,
+      verificationState: 'unverified',
+    });
+    expect((await phone.api.getCoupleProfile())?.partner_safety_confirmed).toBe(0);
+    expect(await phone.api.markLocalCodesConfirmed()).toBe('local_confirmed');
+  });
 });

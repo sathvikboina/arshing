@@ -452,4 +452,49 @@ describe('Phase 2 deletion + retry backoff (V, §7.3)', () => {
     expect(await fsB.sha256Hex('vault', `${id}.m4a`)).toBe(checksum);
     expect((await receiver.api.getClipById(id))?.audio_state).toBe('present');
   });
+
+  test('synchronous dc.send() error resets sending clip to queued and clears waiter', async () => {
+    const sender = await makePhone('Sender');
+    const fsA = makeIsolatedFileStore().fs;
+    const { id } = await seedSentClip(sender, fsA, { bytes: bytesOf(32, 3) });
+    const throwingDc = new FakeChannel();
+    const originalSend = throwingDc.send.bind(throwingDc);
+    throwingDc.send = (data) => {
+      if (typeof data !== 'string') throw new Error('DC_SEND_FAILED');
+      originalSend(data);
+    };
+    const engine = new TransferEngine(sender.transferDb, fsA, { ackTimeoutMs: 50 });
+    engine.attachChannel(throwingDc);
+    engine.setSyncAllowed(true);
+    await waitFor(async () => !engine.isOutboundBusy());
+
+    const row = await sender.api.getClipById(id);
+    expect(row?.transfer_state).toBe('queued');
+  });
+
+  test('handleDecodedBinaryFrame delivers clip without re-encoding', async () => {
+    const receiver = await makePhone('Receiver');
+    const fsB = makeIsolatedFileStore().fs;
+    const dc = new FakeChannel();
+    const engine = new TransferEngine(receiver.transferDb, fsB);
+    engine.attachChannel(dc);
+    engine.setSyncAllowed(true);
+
+    const id = randomUuidV4();
+    const payload = bytesOf(64, 9);
+    const checksum = sha256Hex(payload);
+    await engine.handleControlFrame(validMeta(id, payload));
+    await engine.handleDecodedBinaryFrame(id.toUpperCase(), payload);
+    await engine.handleControlFrame({
+      type: 'CLIP_END',
+      v: WIRE_PROTOCOL_VERSION,
+      id: id.toUpperCase(),
+      totalBytes: payload.byteLength,
+      checksumSha256: checksum,
+    });
+
+    expect(await fsB.sha256Hex('vault', `${id}.m4a`)).toBe(checksum);
+    expect((await receiver.api.getClipById(id))?.audio_state).toBe('present');
+    expect(dc.sentFrames().at(-1)).toMatchObject({ type: 'ACK', id });
+  });
 });

@@ -136,6 +136,7 @@ export interface ArshDbApi {
     pairedAt?: number;
   }): Promise<void>;
   setPartnerDeviceId(partnerDeviceId: string): Promise<void>;
+  setPartnerPushToken(pushToken: string | null): Promise<void>;
   markLocalCodesConfirmed(): Promise<PairingVerificationState>;
   applyPartnerSafetyConfirm(): Promise<PairingVerificationState>;
   markSafetyMismatch(): Promise<void>;
@@ -253,7 +254,8 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
            partner_device_id = excluded.partner_device_id,
            is_demo_mode = excluded.is_demo_mode,
            pairing_version = excluded.pairing_version,
-           pairing_verification_state = excluded.pairing_verification_state`,
+           pairing_verification_state = excluded.pairing_verification_state,
+           partner_safety_confirmed = 0`,
         p.myName,
         p.partnerName,
         p.partnerDeviceId,
@@ -266,6 +268,10 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
 
     async setPartnerDeviceId(partnerDeviceId) {
       await db.runAsync('UPDATE couple_profile SET partner_device_id = ? WHERE id = 1', partnerDeviceId);
+    },
+
+    async setPartnerPushToken(pushToken) {
+      await db.runAsync('UPDATE couple_profile SET partner_push_token = ? WHERE id = 1', pushToken);
     },
 
     async markLocalCodesConfirmed() {
@@ -594,13 +600,13 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
     async readManifestSnapshot() {
       let manifestGen = 1;
       let clips: ClipRow[] = [];
-      // Single read transaction: manifest_gen + all clips frozen together.
-      await db.withTransactionAsync(async () => {
-        const p = await db.getFirstAsync<{ manifest_gen: number }>(
+      // Single exclusive read transaction: manifest_gen + all clips frozen together.
+      await db.withExclusiveTransactionAsync(async (txn) => {
+        const p = await txn.getFirstAsync<{ manifest_gen: number }>(
           'SELECT manifest_gen FROM couple_profile WHERE id = 1'
         );
         manifestGen = p?.manifest_gen ?? 1;
-        clips = await db.getAllAsync<ClipRow>('SELECT * FROM clips ORDER BY id ASC');
+        clips = await txn.getAllAsync<ClipRow>('SELECT * FROM clips ORDER BY id ASC');
       });
       return { manifestGen, clips };
     },
@@ -767,18 +773,12 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
         "SELECT id FROM clips WHERE audio_state = 'present' AND created_at < ? ORDER BY created_at ASC, id ASC",
         cutoffMs
       );
-      const reclaimedIds: string[] = [];
-      for (const r of rows) {
-        try {
-          await fs.deleteIfExists('vault', `${r.id}.m4a`);
-          reclaimedIds.push(r.id);
-        } catch {
-          // Keep row present if its file could not be removed.
-        }
-      }
-      if (reclaimedIds.length === 0) return 0;
+      if (rows.length === 0) return 0;
+      const candidateIds = rows.map((r) => r.id);
+      // Mark reclaimed in SQLite FIRST so a crash before unlink never flips rows
+      // to 'missing' and triggers an unintended re-download from the partner.
       await db.withExclusiveTransactionAsync(async (txn) => {
-        for (const id of reclaimedIds) {
+        for (const id of candidateIds) {
           await txn.runAsync(
             "UPDATE clips SET audio_state = 'reclaimed', local_uri = NULL WHERE id = ? AND audio_state = 'present'",
             id
@@ -788,7 +788,14 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
           'UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1'
         );
       });
-      return reclaimedIds.length;
+      for (const id of candidateIds) {
+        try {
+          await fs.deleteIfExists('vault', `${id}.m4a`);
+        } catch {
+          // Best-effort cleanup; row is already safely marked 'reclaimed'.
+        }
+      }
+      return candidateIds.length;
     },
 
     async reclaimOldClips(cutoffMs, fs) {
@@ -948,14 +955,23 @@ export async function insertOrIgnoreClips(
 // ============================================================================
 
 let _db: SQLite.SQLiteDatabase | null = null;
+let _dbInitPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 let _api: ArshDbApi | null = null;
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
   if (_db) return _db;
-  const dbDir = ensureDir(DIR_NAMES.db);
-  _db = await SQLite.openDatabaseAsync('arsh.db', {}, dbDir.uri);
-  await initSchema(_db);
-  return _db;
+  if (!_dbInitPromise) {
+    _dbInitPromise = (async () => {
+      const dbDir = ensureDir(DIR_NAMES.db);
+      const db = await SQLite.openDatabaseAsync('arsh.db', {}, dbDir.uri);
+      await initSchema(db);
+      _db = db;
+      return db;
+    })().finally(() => {
+      _dbInitPromise = null;
+    });
+  }
+  return _dbInitPromise;
 }
 
 export async function getDbApi(): Promise<ArshDbApi> {

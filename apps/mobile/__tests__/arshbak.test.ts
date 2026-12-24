@@ -301,6 +301,32 @@ describe('AE: ZIP bomb and streaming limits', () => {
       'MISSING_REQUIRED_ENTRY'
     );
   });
+
+  test('malformed clip row bounds in clips.json are rejected with INVALID_HEADER', () => {
+    const entries = baseZipEntries();
+    const badClip = {
+      id: randomUuidV4(),
+      direction: 'sent',
+      audio_state: 'present',
+      file_size_bytes: 100,
+      duration_ms: 99_999, // exceeds 8,500 ms CHECK bound
+      checksum_sha256: 'a'.repeat(64),
+      context_tag: 'Morning',
+      memory_note: null,
+      created_at: 1_700_000_000_000,
+      delivered_at: null,
+      received_at: null,
+      is_favorite: 0,
+      played_count: 0,
+      last_played_at: null,
+    };
+    entries['clips.json'] = new TextEncoder().encode(JSON.stringify([badClip]));
+    const raw = encryptZipAsArshbak(zipSync(entries), PASSWORD);
+    expectArshbakError(
+      () => decryptAndExtractArshbak(raw, PASSWORD, 1024 * 1024 * 1024),
+      'INVALID_HEADER'
+    );
+  });
 });
 
 describe('PBKDF2 benchmark helper', () => {

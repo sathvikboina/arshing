@@ -6,7 +6,7 @@ import { Keystore } from '../storage/keystore';
 
 export type PushTemplate = 'clip_waiting' | 'partner_here';
 
-const EXPO_PUSH_TOKEN = /^ExponentPushToken\[[A-Za-z0-9_-]+\]$/;
+const EXPO_PUSH_TOKEN = /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]+\]$/;
 
 export async function sendPushNudge(
   template: PushTemplate,

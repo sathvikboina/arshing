@@ -28,7 +28,7 @@ import {
   type SyncDataChannel,
 } from '../types/models';
 import { deriveSafetyCodeKey, deriveSignalingKey } from '../utils/crypto';
-import { encodeBinaryAudioFrame, isSafeUuidV4 } from '../utils/protocol';
+import { isSafeUuidV4 } from '../utils/protocol';
 import { finalizeRecordedClip } from './audio';
 import { recoverRestoreJournal, restoreFromArshbak } from './restore';
 import { startOrResumeRelink, type RelinkResult } from './relink';
@@ -275,7 +275,12 @@ export class ArshRuntime {
         onStatus: (status) => {
           if (status === 'error') this.emit({ lastError: 'SIGNALING_ERROR' });
         },
-        onPresence: (partnerOnline) => this.emit({ partnerOnline }),
+        onPresence: (partnerOnline) => {
+          this.emit({ partnerOnline });
+          if (partnerOnline) {
+            void this.session?.reofferIfIdle();
+          }
+        },
       });
       this.signaling = signaling;
 
@@ -316,12 +321,7 @@ export class ArshRuntime {
           void this.routeControlFrame(frame);
         },
         onBinaryFrame: (frame) => {
-          try {
-            const raw = encodeBinaryAudioFrame(frame.id, frame.chunk);
-            void this.transfer.handleBinaryFrame(raw);
-          } catch {
-            // Malformed chunk already rejected by webrtc.ts decode.
-          }
+          void this.transfer.handleDecodedBinaryFrame(frame.id, frame.chunk);
         },
         onChannelState: (state) => {
           this.onChannelState(state);
@@ -340,6 +340,16 @@ export class ArshRuntime {
     if (typeof frame.displayName === 'string' && frame.displayName !== this.state.partnerName) {
       this.emit({ partnerName: frame.displayName });
     }
+    // PROFILE_SYNC is the only exchange that delivers the peer's push token.
+    // Keep it locally so clip and presence nudges can reach the other device.
+    const locallyVerified = (await this.db.getVerificationState()) === 'verified';
+    const partnerPushToken =
+      locallyVerified &&
+      typeof frame.pushToken === 'string' &&
+      /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]+\]$/.test(frame.pushToken)
+        ? frame.pushToken
+        : null;
+    await this.db.setPartnerPushToken(partnerPushToken);
     const localGen = await this.db.getManifestGen();
     if (frame.manifestGen !== localGen) {
       this.scheduleManifestSync();
@@ -350,14 +360,23 @@ export class ArshRuntime {
     if (state === 'open') {
       const dc = this.session?.getDataChannel() as SyncDataChannel | null | undefined;
       if (dc) this.transfer.attachChannel(dc);
-      this.transfer.setSyncAllowed(true);
-      this.emit({
-        channelState: 'open',
-        syncAllowed: true,
-        verified: true,
-        lastError: null,
-      });
-      void this.manifest.sendSnapshot().catch(() => undefined);
+      void this.db
+        .getVerificationState()
+        .then((verification) => {
+          if (this.state.channelState !== 'open') return;
+          const isVerified = verification === 'verified';
+          this.transfer.setSyncAllowed(isVerified);
+          this.emit({
+            syncAllowed: isVerified,
+            verified: isVerified,
+            lastError: null,
+          });
+          if (isVerified) {
+            void this.manifest.sendSnapshot().catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+      this.emit({ channelState: 'open', lastError: null });
       return;
     }
     if (state === 'closed' || state === 'failed') {

@@ -321,13 +321,63 @@ function validateBackupPayloadShape(
     if (row.direction !== 'sent' && row.direction !== 'received') {
       throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_DIRECTION');
     }
+    if (
+      row.audio_state !== 'present' &&
+      row.audio_state !== 'reclaimed' &&
+      row.audio_state !== 'missing'
+    ) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_AUDIO_STATE');
+    }
+    if (
+      typeof row.file_size_bytes !== 'number' ||
+      !Number.isInteger(row.file_size_bytes) ||
+      row.file_size_bytes < 1 ||
+      row.file_size_bytes > MAX_AUDIO_FILE_BYTES
+    ) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_SIZE');
+    }
+    if (
+      typeof row.duration_ms !== 'number' ||
+      !Number.isInteger(row.duration_ms) ||
+      row.duration_ms < 500 ||
+      row.duration_ms > 8_500
+    ) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_DURATION');
+    }
+    if (typeof row.checksum_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(row.checksum_sha256)) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_CHECKSUM');
+    }
+    if (typeof row.context_tag !== 'string' || row.context_tag.length > 64) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_TAG');
+    }
+    if (
+      row.memory_note !== null &&
+      (typeof row.memory_note !== 'string' || row.memory_note.length > 120)
+    ) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_NOTE');
+    }
+    if (typeof row.created_at !== 'number' || !Number.isFinite(row.created_at)) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_CREATED_AT');
+    }
+    if (
+      typeof row.played_count !== 'number' ||
+      !Number.isInteger(row.played_count) ||
+      row.played_count < 0
+    ) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_PLAYED_COUNT');
+    }
   }
   for (const t of tombstones) {
     if (!t || typeof t !== 'object') {
       throw new ArshbakError('INVALID_HEADER', 'INVALID_TOMBSTONE_ROW');
     }
     const row = t as Record<string, unknown>;
-    if (typeof row.id !== 'string' || !isSafeUuidV4(row.id) || typeof row.deleted_at !== 'number') {
+    if (
+      typeof row.id !== 'string' ||
+      !isSafeUuidV4(row.id) ||
+      typeof row.deleted_at !== 'number' ||
+      !Number.isFinite(row.deleted_at)
+    ) {
       throw new ArshbakError('INVALID_HEADER', 'INVALID_TOMBSTONE_ROW');
     }
   }
@@ -498,7 +548,11 @@ export function parseArshbakHeader(raw: Uint8Array): {
     typeof header.createdAt !== 'number' ||
     !Number.isFinite(header.createdAt) ||
     typeof header.clipCount !== 'number' ||
+    !Number.isInteger(header.clipCount) ||
+    header.clipCount < 0 ||
     typeof header.tombstoneCount !== 'number' ||
+    !Number.isInteger(header.tombstoneCount) ||
+    header.tombstoneCount < 0 ||
     typeof header.hasLedgerSplit !== 'boolean'
   ) {
     throw new ArshbakError('INVALID_HEADER');
