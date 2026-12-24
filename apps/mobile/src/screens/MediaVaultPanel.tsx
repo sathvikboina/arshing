@@ -30,6 +30,7 @@ import type { MediaItemRow } from '../storage/db';
 import { runtime } from '../services/runtime';
 import { MOOD_TAG_META, formatFriendlyTimestamp } from '../utils/keepsakeMeta';
 import { parseMediaFileName } from '../utils/media';
+import { PlayIcon, StarIcon } from '../components/Icons';
 import { SurfaceCard } from '../components/SurfaceCard';
 import { STRINGS } from '../i18n/en';
 import { useTheme } from '../theme/ThemeProvider';
@@ -373,7 +374,7 @@ export default function MediaVaultPanel() {
             onPress={() => void onOpenParcel()}
             disabled={busy}
           >
-            <Text style={styles.buttonText}>Open parcel</Text>
+            <Text style={styles.secondaryButtonText}>Open parcel</Text>
           </Pressable>
         </View>
         {busy && <ActivityIndicator color={colors.accent} />}
@@ -401,7 +402,7 @@ export default function MediaVaultPanel() {
                 style={styles.videoPreview}
                 onPress={() => void onPreviewVideo(item)}
               >
-                <Text style={styles.videoIcon}>▶</Text>
+                <PlayIcon size={24} color={colors.accent} />
                 <Text style={styles.videoLabel}>
                   {item.media_type === 'video' ? 'Video clip' : 'Media'} ·{' '}
                   {formatBytes(item.file_size_bytes)}
@@ -432,11 +433,11 @@ export default function MediaVaultPanel() {
                 </View>
               </View>
               <Pressable onPress={() => void onToggleFavorite(item)} hitSlop={8}>
-                <Text
-                  style={[styles.starText, item.is_favorite === 1 && styles.starOn]}
-                >
-                  {item.is_favorite === 1 ? '★' : '☆'}
-                </Text>
+                <StarIcon
+                  size={20}
+                  color={item.is_favorite === 1 ? colors.accent : colors.textMuted}
+                  filled={item.is_favorite === 1}
+                />
               </Pressable>
             </View>
 
@@ -514,7 +515,7 @@ export default function MediaVaultPanel() {
                   style={[styles.button, styles.secondary]}
                   onPress={() => void onSaveNote(item)}
                 >
-                  <Text style={styles.buttonText}>Save note</Text>
+                  <Text style={styles.secondaryButtonText}>Save note</Text>
                 </Pressable>
                 <Text style={styles.editorLabel}>Mood</Text>
                 <View style={styles.chips}>
@@ -604,10 +605,15 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       paddingHorizontal: 14,
       alignItems: 'center',
     },
-    secondary: { backgroundColor: colors.surfaceRaised },
+    secondary: {
+      backgroundColor: colors.surfaceRaised,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
     buttonRow: { flexDirection: 'row', gap: 8 },
     flex: { flex: 1 },
     buttonText: { color: colors.onAccent, fontSize: 13, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    secondaryButtonText: { color: colors.textPrimary, fontSize: 13, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     disabled: { opacity: 0.4 },
     error: { color: colors.danger, fontSize: 12, lineHeight: 17, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     status: { color: colors.textSecondary, fontSize: 12, lineHeight: 17, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
@@ -637,7 +643,6 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       gap: 4,
       padding: 12,
     },
-    videoIcon: { color: colors.accent, fontSize: 28 },
     videoLabel: { color: colors.textPrimary, fontSize: 13, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     videoHint: { color: colors.textMuted, fontSize: 11, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     itemHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
@@ -659,8 +664,6 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
     },
     timeBadge: { color: colors.textSecondary, fontSize: 11, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     lockBadge: { color: colors.warning, fontSize: 11, fontWeight: '600' },
-    starText: { color: colors.textMuted, fontSize: 22 },
-    starOn: { color: colors.accent },
     note: { color: colors.textPrimary, fontSize: 14, lineHeight: 20, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     noteEmpty: { color: colors.textMuted, fontSize: 12, fontStyle: 'italic', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },

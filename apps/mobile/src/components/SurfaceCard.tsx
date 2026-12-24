@@ -9,7 +9,11 @@ export function SurfaceCard({ style, children, ...props }: ViewProps) {
     <View
       style={[
         styles.card,
-        { backgroundColor: colors.surface, borderColor: colors.border },
+        {
+          backgroundColor: colors.surface,
+          borderColor: colors.border,
+          shadowColor: colors.accent,
+        },
         style,
       ]}
       {...props}
@@ -21,8 +25,12 @@ export function SurfaceCard({ style, children, ...props }: ViewProps) {
 
 const styles = StyleSheet.create({
   card: {
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderRadius: radii.card,
     padding: spacing.lg,
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 2,
   },
 });

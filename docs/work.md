@@ -231,3 +231,46 @@ Executed on the final working tree on 2026-12-24:
 2. Fix any device findings, then cut a signed `.aab` and complete the Play Console closed-testing upload with frozen identity.
 3. Deploy worker staging and run the live TURN + two-phone signaling/transfer smoke test once accounts/secrets are available.
 4. Obtain product/spec-owner sign-off on reconstructed SQLite schema pieces before production rollout.
+
+---
+
+## Late-evening UI, Icon & Pre-Publish Polish Session (2026-12-24)
+
+### Branding, Icons & Android Native Assets
+- Replaced all 6 default Expo wireframe PNG assets (`assets/icon.png`, `android-icon-foreground.png`, `android-icon-background.png`, `android-icon-monochrome.png`, `splash-icon.png`, `favicon.png`) with a custom warm Raspberry Rose (`#E05A7A`) → Peach Gold (`#F2B880`) heart-with-voicewave mark on Vanilla Blush (`#FFF8F5`), generated via Python/Pillow.
+- Updated `src/branding/brand.config.ts` (`splashBg` and `adaptiveIcon.backgroundColor` from `#0F1115` → `#FFF8F5`).
+- Synced all 25 Android native launcher/adaptive/monochrome `.webp` files (`mipmap-mdpi` through `mipmap-xxxhdpi`, 5 densities × 5 files) plus 5 `drawable*/splashscreen_logo.png` files (30 files total) directly from the new `assets/*.png`, preserving each file's exact dimensions.
+- Updated `android/app/src/main/res/values/colors.xml`: `splashscreen_background` and `iconBackground` → `#FFF8F5`, `colorPrimary` → `#C43D60` (also added `primaryColor: '#C43D60'` to `app.config.ts`).
+
+### UI & Vector Icon Overhaul
+- Added `src/components/Icons.tsx` (`react-native-svg`) with `ArshMark`, `HeartIcon`, `MicIcon`, `CameraIcon`, `HomeIcon`, `VaultIcon`, `SettingsIcon`, `ChevronUpIcon`, `ChevronDownIcon`, `PlayIcon`, `StopIcon`, `StarIcon`, `MoonIcon`, and `ShuffleIcon`.
+- Upgraded `SurfaceCard.tsx` and `PillButton.tsx` with soft rose-tinted shadows and proper `colors.onAccent` primary button foreground.
+- Upgraded `App.tsx` (glowing `ArshMark` loading screen, SVG-icon bottom tab bar with soft rose active pill, fixed Bedside Dim `StatusBar` polarity).
+- Upgraded `HomeScreen.tsx` (paired-name header with filled `HeartIcon` and `ArshMark`, layered halo raspberry-rose record orb with `MicIcon`, circular SVG `CameraIcon` Moments button).
+- Upgraded `OrbHome.tsx` (replaced ASCII/unicode arrows & nav glyphs with SVG icons, added `ArshMark` inside orb core, removed unused `chevron` style, guarded `openMoment` pull-up while `photoInstants` is `false`, smoothed threshold scale transitions with `Animated.spring`, added low-mic-level metering warning).
+- Upgraded `PairingScreen.tsx` (centered `ArshMark` hero, trust line *"Private & encrypted between your two phones · No cloud storage"*, 3-step pairing hint, `Share Invite Link` button via native `Share.share`, pill buttons, framed QR & 6-digit safety code cards, fixed Bedside Dim `StatusBar`).
+- Upgraded `VaultScreen.tsx` and `MediaVaultPanel.tsx` (collapsed Sleep Audio Queue behind a `Sleep` pill next to `Smart shuffle`, replaced all `▶`/`■`/`★`/`☆` unicode glyphs with SVG icons, warm centered empty-state card with `ArshMark`).
+
+### Contrast, Real-World UX & Settings Cleanup
+- Fixed secondary/danger button contrast bugs in `PairingScreen.tsx`, `VaultScreen.tsx`, `SettingsScreen.tsx`, and `MediaVaultPanel.tsx` (`colors.onAccent` on primary/danger fills, `colors.textPrimary` + border on secondary fills).
+- Added mic permission denial recovery (`Linking.openSettings()` when `canAskAgain === false`), friendlier `<0.5s` toast, actionable low-storage banner, and clearer P2P status copy (`Waiting for <Partner>` / `Waiting for partner`).
+- Added monthly `.arshbak` backup reminder, password-manager no-reset hint, and Samsung/Xiaomi/OnePlus Unrestricted battery tip in `SettingsScreen.tsx`.
+- Tucked **Mix presets** and **Deletion ledger (tombstones)** into a collapsed **Advanced** card at the bottom of `SettingsScreen.tsx` (`Home style` toggle remains on the first page of Settings).
+
+### Pre-Publish Audit Snapshot (open release-ops items)
+- `npm run typecheck`: 0 errors.
+- `npm test`: **19/19 suites passed (206/206 tests)**.
+- Confirmed `allowBackup="false"`, zero `usesCleartextTraffic`, zero hardcoded secrets, zero insecure `http://` URLs, zero dead/no-op buttons, zero `TODO`/`FIXME`/`console.log(`.
+- **Still open before Play Store upload:**
+  1. Switch `release` signing in `android/app/build.gradle` from `signingConfigs.debug` to the real Play upload keystore.
+  2. Set `EXPO_PUBLIC_WORKER_URL` to production (fallback in `src/config.ts` currently points to `arsh-control-plane-staging`).
+  3. Confirm debug-only manifests (`src/debug` / `src/debugOptimized`, which declare `SYSTEM_ALERT_WINDOW`) are excluded from the release AAB.
+  4. Complete two-phone physical Android smoke test (Wi-Fi + mobile data, pairing, offline delivery, backup/restore).
+
+### Final Audit & Contrast Polish Pass (2026-12-24)
+- **Orb Home mic recovery & metering:** Added `canAskAgain === false` **`Open Settings`** recovery action to Orb Home toast and gated `"Mic level is very low"` behind `elapsedMs >= 700 && recorderState.metering != null && recorderState.metering < -55`.
+- **Vault consistency:** Fixed Sleep panel `accessibilityState` (`expanded: sleepExpanded || sleepQueueActive`, toggle disabled while active) and Play All icon polarity (`StopIcon` when active, `ShuffleIcon` for Smart shuffle, `PlayIcon` otherwise).
+- **Copy precision:** Refined Pairing/Settings wording to *"Your clips stay on your phones · No cloud storage of your clips"*.
+- **WCAG AA contrast:** Darkened Sunlit Rose Cream `accent` (`#E05A7A` → `#C43D60`, **5.02:1** with white) and `danger` (`#D45D5D` → `#B83B3B`, **5.63:1** with white) in `src/theme/tokens.ts`.
+- **Adaptive icon safe zone:** Scaled `android-icon-foreground.png` and `android-icon-monochrome.png` cleanly inside the 66% safe zone (`bbox (279, 333, 745, 755)` in `1024×1024`) and re-synced the native mipmap `.webp` files.
+- **Cleanup & tests:** Replaced remaining `›` unicode chevron in `SettingsScreen.tsx` with `ChevronRightIcon`, removed unused `Paths` imports and dead style rules, extracted/tested `src/utils/clips.ts` (`__tests__/clips.test.ts`), and added `primaryColor: '#C43D60'` to `app.config.ts`.

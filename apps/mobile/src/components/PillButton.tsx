@@ -9,14 +9,22 @@ export function PillButton({ label, variant = 'primary', style, accessibilityLab
   const { colors, fonts } = useTheme();
   const variantStyle =
     variant === 'primary'
-      ? { backgroundColor: colors.accent, borderColor: colors.accent }
+      ? {
+          backgroundColor: colors.accent,
+          borderColor: colors.accent,
+          shadowColor: colors.accent,
+          shadowOpacity: 0.24,
+          shadowRadius: 10,
+          shadowOffset: { width: 0, height: 4 },
+          elevation: 3,
+        }
       : variant === 'secondary'
         ? { backgroundColor: colors.surfaceRaised, borderColor: colors.border }
         : variant === 'danger'
           ? { backgroundColor: 'transparent', borderColor: colors.danger }
           : { backgroundColor: 'transparent', borderColor: 'transparent' };
   const textStyle = {
-    color: variant === 'primary' ? colors.bg : colors.textPrimary,
+    color: variant === 'primary' ? colors.onAccent : colors.textPrimary,
     ...(fonts.body ? { fontFamily: fonts.body } : {}),
   };
   return (

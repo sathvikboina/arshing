@@ -21,6 +21,7 @@ import { STRINGS } from '../i18n/en';
 import { runtime } from '../services/runtime';
 import { preferences, type AppPreferences } from '../services/preferences';
 import type { MixPresetRow } from '../storage/db';
+import { ChevronRightIcon } from '../components/Icons';
 import { SurfaceCard } from '../components/SurfaceCard';
 import { useTheme } from '../theme/ThemeProvider';
 import { MOOD_TAGS, type MoodTag } from '../types/models';
@@ -114,6 +115,7 @@ export default function SettingsScreen({
   const [password, setPassword] = useState('');
   const [parcelPassphrase, setParcelPassphrase] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [confirm, setConfirm] = useState<'reclaim' | 'clear' | 'relink' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -348,7 +350,7 @@ export default function SettingsScreen({
             <Text style={styles.cardTitle}>Export / Backup</Text>
             <Text style={styles.caption}>Backup, parcels, and storage controls</Text>
           </View>
-          <Text style={styles.exportChevron}>›</Text>
+          <ChevronRightIcon size={20} color={colors.textMuted} />
         </Pressable>
       </SurfaceCard>
 
@@ -446,60 +448,6 @@ export default function SettingsScreen({
             favorite and is disabled while the app is backgrounded, app lock is active, or the
             Moments camera is open. Gentle haptics can be turned off here at any time.
           </Text>
-
-          <Text style={styles.subTitle}>Mix presets</Text>
-          <TextInput
-            style={styles.input}
-            value={presetTitle}
-            onChangeText={setPresetTitle}
-            placeholder="Preset title (e.g. Cozy Night)"
-            placeholderTextColor={colors.textMuted}
-            maxLength={64}
-          />
-          <View style={styles.chipRow}>
-            {MOOD_TAGS.map((mood) => {
-              const selected = presetMoods.includes(mood);
-              return (
-                <Pressable
-                  key={mood}
-                  style={[styles.chip, selected && styles.chipActive]}
-                  onPress={() =>
-                    setPresetMoods((prev) =>
-                      prev.includes(mood) ? prev.filter((m) => m !== mood) : [...prev, mood]
-                    )
-                  }
-                >
-                  <Text style={[styles.chipText, selected && styles.chipTextActive]}>
-                    {mood.replace('_', ' ')}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          <Pressable style={[styles.button, styles.secondary]} onPress={() => void onCreatePreset()}>
-            <Text style={styles.buttonText}>Save mix preset</Text>
-          </Pressable>
-          {presets.map((preset) => (
-            <View key={preset.id} style={styles.presetRow}>
-              <View style={styles.presetMeta}>
-                <Text style={styles.rowValue}>{preset.title}</Text>
-                <Text style={styles.caption}>
-                  Pause {preset.audio_pause_sec}s · {preset.mood_filter_csv || 'All moods'}
-                  {preset.favorites_only === 1 ? ' · Favorites' : ''}
-                </Text>
-              </View>
-              <Pressable
-                onPress={() =>
-                  void run('preset-delete', async () => {
-                    await runtime.deleteMixPreset(preset.id);
-                    return 'Mix preset deleted.';
-                  })
-                }
-              >
-                <Text style={styles.deleteAction}>Delete</Text>
-              </Pressable>
-            </View>
-          ))}
         </SurfaceCard>
       )}
 
@@ -538,7 +486,7 @@ export default function SettingsScreen({
                 onPress={() => setConfirm(null)}
                 disabled={busy}
               >
-                <Text style={styles.buttonText}>Cancel</Text>
+                <Text style={styles.secondaryButtonText}>Cancel</Text>
               </Pressable>
             </View>
           </>
@@ -548,7 +496,7 @@ export default function SettingsScreen({
             onPress={() => setConfirm('relink')}
             disabled={busy || snap.demoMode}
           >
-            <Text style={styles.buttonText}>Relink to a new phone</Text>
+            <Text style={styles.secondaryButtonText}>Relink to a new phone</Text>
           </Pressable>
         )}
         <Text style={styles.caption}>
@@ -572,7 +520,7 @@ export default function SettingsScreen({
                   onPress={() => setExportOpen(false)}
                   accessibilityLabel="Close Export / Backup"
                 >
-                  <Text style={styles.buttonText}>Close</Text>
+                  <Text style={styles.secondaryButtonText}>Close</Text>
                 </Pressable>
               </View>
 
@@ -583,8 +531,9 @@ export default function SettingsScreen({
 
               <Text style={styles.sectionTitle}>Encrypted backup</Text>
               <Text style={styles.caption}>
-                Password must be at least 10 characters. Backups are encrypted with AES-256-GCM
-                and PBKDF2-HMAC-SHA256 (600,000 iterations).
+                Your clips stay on your phones (no cloud storage of your clips). Export an .arshbak
+                monthly so a lost or wiped phone never costs you your memories. Password must be at
+                least 10 characters (AES-256-GCM + PBKDF2-HMAC-SHA256, 600,000 iterations).
               </Text>
               <TextInput
                 style={styles.input}
@@ -596,6 +545,9 @@ export default function SettingsScreen({
                 autoCapitalize="none"
                 autoCorrect={false}
               />
+              <Text style={styles.caption}>
+                Save this password in your password manager — there is no reset.
+              </Text>
               <View style={styles.buttonRow}>
                 <Pressable
                   style={[styles.button, styles.flex]}
@@ -609,7 +561,7 @@ export default function SettingsScreen({
                   onPress={() => void onRestore()}
                   disabled={busy}
                 >
-                  <Text style={styles.buttonText}>Restore .arshbak</Text>
+                  <Text style={styles.secondaryButtonText}>Restore .arshbak</Text>
                 </Pressable>
               </View>
 
@@ -640,7 +592,7 @@ export default function SettingsScreen({
                   onPress={() => void onOpenParcel()}
                   disabled={busy}
                 >
-                  <Text style={styles.buttonText}>Open parcel</Text>
+                  <Text style={styles.secondaryButtonText}>Open parcel</Text>
                 </Pressable>
               </View>
 
@@ -662,7 +614,7 @@ export default function SettingsScreen({
                       style={[styles.button, styles.secondary, styles.flex]}
                       onPress={() => setConfirm(null)}
                     >
-                      <Text style={styles.buttonText}>Cancel</Text>
+                      <Text style={styles.secondaryButtonText}>Cancel</Text>
                     </Pressable>
                   </View>
                 </>
@@ -693,7 +645,7 @@ export default function SettingsScreen({
                       style={[styles.button, styles.secondary, styles.flex]}
                       onPress={() => setConfirm(null)}
                     >
-                      <Text style={styles.buttonText}>Cancel</Text>
+                      <Text style={styles.secondaryButtonText}>Cancel</Text>
                     </Pressable>
                   </View>
                 </>
@@ -703,28 +655,109 @@ export default function SettingsScreen({
                   onPress={() => setConfirm('clear')}
                   disabled={busy}
                 >
-                  <Text style={styles.buttonText}>Clear Local Jar (keeps pairing)</Text>
+                  <Text style={styles.secondaryButtonText}>Clear Local Jar (keeps pairing)</Text>
                 </Pressable>
               )}
 
+              <Text style={styles.caption}>
+                Tip: If notifications arrive late on Samsung, Xiaomi, or OnePlus, set Arsh’s
+                battery usage to Unrestricted.
+              </Text>
               {busy && <ActivityIndicator color={colors.accent} style={styles.spinner} />}
               {error ? <Text style={styles.error}>{error}</Text> : null}
               {status ? <Text style={styles.status}>{status}</Text> : null}
-
-              {tombstones.warn20k && (
-                <View style={styles.notice}>
-                  <Text style={styles.noticeText}>
-                    Deletion ledger has {tombstones.count.toLocaleString()} entries
-                    {tombstones.ledger50k
-                      ? ' and will be split into a compacted ledger in the next backup export.'
-                      : ' (~1 MB SQLite). This is informational only.'}
-                  </Text>
-                </View>
-              )}
             </ScrollView>
           </View>
         </View>
       </Modal>
+
+      <SurfaceCard style={styles.card}>
+        <Pressable
+          style={styles.row}
+          onPress={() => setAdvancedOpen((prev) => !prev)}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: advancedOpen }}
+          accessibilityLabel="Advanced settings"
+        >
+          <Text style={styles.cardTitle}>Advanced</Text>
+          <Text style={styles.rowValue}>{advancedOpen ? 'Hide' : 'Show'}</Text>
+        </Pressable>
+
+        {advancedOpen && (
+          <>
+            {BRAND.features.keepsakeV11 && (
+              <>
+                <Text style={styles.subTitle}>Mix presets</Text>
+                <TextInput
+                  style={styles.input}
+                  value={presetTitle}
+                  onChangeText={setPresetTitle}
+                  placeholder="Preset title (e.g. Cozy Night)"
+                  placeholderTextColor={colors.textMuted}
+                  maxLength={64}
+                />
+                <View style={styles.chipRow}>
+                  {MOOD_TAGS.map((mood) => {
+                    const selected = presetMoods.includes(mood);
+                    return (
+                      <Pressable
+                        key={mood}
+                        style={[styles.chip, selected && styles.chipActive]}
+                        onPress={() =>
+                          setPresetMoods((prev) =>
+                            prev.includes(mood) ? prev.filter((m) => m !== mood) : [...prev, mood]
+                          )
+                        }
+                      >
+                        <Text style={[styles.chipText, selected && styles.chipTextActive]}>
+                          {mood.replace('_', ' ')}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Pressable
+                  style={[styles.button, styles.secondary]}
+                  onPress={() => void onCreatePreset()}
+                >
+                  <Text style={styles.secondaryButtonText}>Save mix preset</Text>
+                </Pressable>
+                {presets.map((preset) => (
+                  <View key={preset.id} style={styles.presetRow}>
+                    <View style={styles.presetMeta}>
+                      <Text style={styles.rowValue}>{preset.title}</Text>
+                      <Text style={styles.caption}>
+                        Pause {preset.audio_pause_sec}s · {preset.mood_filter_csv || 'All moods'}
+                        {preset.favorites_only === 1 ? ' · Favorites' : ''}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() =>
+                        void run('preset-delete', async () => {
+                          await runtime.deleteMixPreset(preset.id);
+                          return 'Mix preset deleted.';
+                        })
+                      }
+                    >
+                      <Text style={styles.deleteAction}>Delete</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </>
+            )}
+
+            <Text style={styles.subTitle}>Diagnostics</Text>
+            <Text style={styles.caption}>
+              Deletion ledger: {tombstones.count.toLocaleString()} entries
+              {tombstones.warn20k
+                ? tombstones.ledger50k
+                  ? ' (will split into a compacted ledger on next backup export).'
+                  : ' (~1 MB SQLite, informational only).'
+                : ' (healthy).'}
+            </Text>
+          </>
+        )}
+      </SurfaceCard>
 
       {busy && <ActivityIndicator color={colors.accent} style={styles.spinner} />}
       {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -778,16 +811,6 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
     subTitle: { color: colors.textPrimary, fontSize: 14, fontWeight: '700', marginTop: 6 },
-    meterValue: { color: colors.textPrimary, fontSize: 20, fontWeight: '700' },
-    meterMuted: { color: colors.textSecondary, fontSize: 12, fontWeight: '400' },
-    meterTrack: {
-      height: 10,
-      borderRadius: 999,
-      backgroundColor: colors.surfaceRaised,
-      overflow: 'hidden',
-    },
-    meterFill: { height: '100%', backgroundColor: colors.accent },
-    meterFillHigh: { backgroundColor: colors.danger },
     caption: { color: colors.textSecondary, fontSize: 13, lineHeight: 19, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
     rowLabel: { color: colors.textSecondary, fontSize: 14, flexShrink: 1, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
@@ -830,11 +853,22 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       paddingHorizontal: 14,
       alignItems: 'center',
     },
-    secondary: { backgroundColor: colors.surfaceRaised },
+    secondary: {
+      backgroundColor: colors.surfaceRaised,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
     danger: { backgroundColor: colors.danger },
     buttonRow: { flexDirection: 'row', gap: 10 },
     flex: { flex: 1 },
     buttonText: {
+      color: colors.onAccent,
+      fontSize: 14,
+      fontWeight: '700',
+      textAlign: 'center',
+      ...(bodyFont ? { fontFamily: bodyFont } : {}),
+    },
+    secondaryButtonText: {
       color: colors.textPrimary,
       fontSize: 14,
       fontWeight: '600',
@@ -844,18 +878,10 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
     spinner: { marginVertical: 8 },
     error: { color: colors.danger, fontSize: 13, marginBottom: 10 },
     status: { color: colors.presenceOnline, fontSize: 13, marginBottom: 10 },
-    notice: {
-      backgroundColor: colors.surfaceRaised,
-      borderRadius: 12,
-      padding: 12,
-      marginBottom: 14,
-    },
-    noticeText: { color: colors.warning, fontSize: 13, lineHeight: 18 },
     refresh: { alignSelf: 'center', paddingVertical: 10, paddingHorizontal: 16 },
     refreshText: { color: colors.accent, fontSize: 14, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     exportRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
     exportMeta: { flex: 1, gap: 4 },
-    exportChevron: { color: colors.accent, fontSize: 24, fontWeight: '600' },
     sectionTitle: {
       color: colors.textPrimary,
       fontSize: 14,

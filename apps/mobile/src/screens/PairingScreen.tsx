@@ -9,6 +9,7 @@ import {
   type AppStateStatus,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -47,6 +48,7 @@ import {
   deriveSignalingKey,
 } from '../utils/crypto';
 import { buildPairingLink, parsePairingLink } from '../utils/pairingLink';
+import { ArshMark } from '../components/Icons';
 import { SurfaceCard } from '../components/SurfaceCard';
 import { useTheme } from '../theme/ThemeProvider';
 import type { Palette } from '../theme/tokens';
@@ -91,7 +93,7 @@ export default function PairingScreen({
   const [safety, setSafety] = useState<SafetyInfo | null>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [scanLocked, setScanLocked] = useState(false);
-  const { colors, fonts } = useTheme();
+  const { colors, fonts, paletteName } = useTheme();
   const styles = useMemo(() => makeStyles(colors, fonts.heading), [colors, fonts.heading]);
 
   const signalingRef = useRef<SignalingClient | null>(null);
@@ -509,25 +511,37 @@ export default function PairingScreen({
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
-      <StatusBar style={colors.bg === '#121114' ? 'light' : 'dark'} />
-      <Text style={styles.title}>{BRAND.displayName}</Text>
+      <StatusBar style={paletteName === 'sunlitRoseCream' ? 'dark' : 'light'} />
+      <View style={styles.hero}>
+        <View style={styles.heroHalo}>
+          <ArshMark size={64} primaryColor={colors.accent} secondaryColor="#F2B880" />
+        </View>
+        <Text style={styles.title}>{BRAND.displayName}</Text>
+        <Text style={styles.tagline}>A private jar for just the two of you</Text>
+        <Text style={styles.trustLine}>
+          Your clips stay on your phones · No cloud storage of your clips
+        </Text>
+      </View>
 
       {phase === 'choose' && (
         <SurfaceCard style={styles.section}>
           <Text style={styles.heading}>{STRINGS.pairTitle}</Text>
+          <Text style={styles.stepsHint}>
+            1. Create jar  ·  2. Scan or share link  ·  3. Confirm code
+          </Text>
           <Text style={styles.label}>Your name</Text>
           <TextInput
             style={styles.input}
             value={myName}
             onChangeText={setMyName}
-            placeholder="Your name"
+            placeholder="What should your partner see?"
             placeholderTextColor={colors.textMuted}
             maxLength={64}
           />
           {error ? <Text style={styles.error}>{error}</Text> : null}
           {terminal ? (
-            <Pressable style={[styles.button, styles.danger]} onPress={onCancelAndStartFresh}>
-              <Text style={styles.buttonText}>{STRINGS.cancelAndStartFresh}</Text>
+            <Pressable style={[styles.button, styles.dangerOutline]} onPress={onCancelAndStartFresh}>
+              <Text style={styles.dangerOutlineText}>{STRINGS.cancelAndStartFresh}</Text>
             </Pressable>
           ) : (
             <>
@@ -535,7 +549,7 @@ export default function PairingScreen({
                 <Text style={styles.buttonText}>{busy ? '…' : STRINGS.createRoom}</Text>
               </Pressable>
               <Pressable style={[styles.button, styles.secondary]} onPress={onScanQr} disabled={busy}>
-                <Text style={styles.buttonText}>{STRINGS.scanQr}</Text>
+                <Text style={styles.secondaryText}>{STRINGS.scanQr}</Text>
               </Pressable>
               {isSoloDemoEnabled() ? (
                 <Pressable style={[styles.button, styles.ghost]} onPress={onSoloDemo} disabled={busy}>
@@ -548,10 +562,10 @@ export default function PairingScreen({
       )}
 
       {phase === 'awaiting' && awaiting && (
-        <View style={styles.section}>
-          <Text style={styles.heading}>{STRINGS.awaitingPartner}</Text>
+        <SurfaceCard style={styles.section}>
+          <Text style={[styles.heading, styles.centerText]}>{STRINGS.awaitingPartner}</Text>
           <View style={styles.qrBox}>
-            <QRCode value={awaiting.pairingLink} size={240} backgroundColor="#ffffff" color="#000000" />
+            <QRCode value={awaiting.pairingLink} size={220} backgroundColor="#ffffff" color="#3B2329" />
           </View>
           <Text style={styles.countdown}>
             {awaiting.inviteExpiresAt - now > 0
@@ -559,17 +573,29 @@ export default function PairingScreen({
               : STRINGS.inviteExpired}
           </Text>
           {error ? <Text style={styles.error}>{error}</Text> : null}
+          <Pressable
+            style={[styles.button, styles.secondary]}
+            onPress={() => {
+              void Share.share({
+                message: awaiting.pairingLink,
+                title: `${BRAND.displayName} invite link`,
+              }).catch(() => undefined);
+            }}
+            disabled={busy}
+          >
+            <Text style={styles.secondaryText}>Share Invite Link</Text>
+          </Pressable>
           <Pressable style={styles.button} onPress={onRegenerate} disabled={busy}>
             <Text style={styles.buttonText}>{STRINGS.regenerateInvite}</Text>
           </Pressable>
-          <Pressable style={[styles.button, styles.danger]} onPress={onCancelAwaiting} disabled={busy}>
-            <Text style={styles.buttonText}>{STRINGS.cancel}</Text>
+          <Pressable style={[styles.button, styles.ghost]} onPress={onCancelAwaiting} disabled={busy}>
+            <Text style={styles.ghostText}>{STRINGS.cancel}</Text>
           </Pressable>
-        </View>
+        </SurfaceCard>
       )}
 
       {phase === 'scanning' && (
-        <View style={styles.section}>
+        <SurfaceCard style={styles.section}>
           <Text style={styles.heading}>{STRINGS.scanQr}</Text>
           {cameraPermission?.granted ? (
             <View style={styles.cameraBox}>
@@ -593,18 +619,22 @@ export default function PairingScreen({
             }}
             disabled={busy}
           >
-            <Text style={styles.buttonText}>{STRINGS.cancel}</Text>
+            <Text style={styles.secondaryText}>{STRINGS.cancel}</Text>
           </Pressable>
-        </View>
+        </SurfaceCard>
       )}
 
       {phase === 'safety' && safety && (
         <SurfaceCard style={styles.section}>
-          <Text style={styles.heading}>{STRINGS.safetyTitle}</Text>
-          <Text style={styles.code}>{safetyDisplay}</Text>
-          <Text style={styles.instruction}>Confirm this code with your partner out loud before unlocking voice clips.</Text>
-          <Text style={styles.hint}>
-            {safety.channelOpen ? 'Channel: open' : 'Channel: connecting…'} ·{' '}
+          <Text style={[styles.heading, styles.centerText]}>{STRINGS.safetyTitle}</Text>
+          <View style={styles.codeCard}>
+            <Text style={styles.code}>{safetyDisplay}</Text>
+          </View>
+          <Text style={[styles.instruction, styles.centerText]}>
+            Confirm this code with your partner out loud before unlocking your private jar.
+          </Text>
+          <Text style={[styles.hint, styles.centerText]}>
+            {safety.channelOpen ? 'Channel open' : 'Connecting…'} ·{' '}
             {safety.localState === 'local_confirmed' || safety.localState === 'verified'
               ? safety.partnerConfirmed
                 ? STRINGS.verified
@@ -615,22 +645,22 @@ export default function PairingScreen({
           <Pressable style={styles.button} onPress={onCodesMatch} disabled={busy}>
             <Text style={styles.buttonText}>{STRINGS.codesMatch}</Text>
           </Pressable>
-          <Pressable style={[styles.button, styles.danger]} onPress={onCodesMismatch} disabled={busy}>
-            <Text style={styles.buttonText}>{STRINGS.codesMismatch}</Text>
+          <Pressable style={[styles.button, styles.dangerOutline]} onPress={onCodesMismatch} disabled={busy}>
+            <Text style={styles.dangerOutlineText}>{STRINGS.codesMismatch}</Text>
           </Pressable>
         </SurfaceCard>
       )}
 
       {phase === 'verified' && (
-        <View style={styles.section}>
-          <Text style={styles.heading}>{STRINGS.verified}</Text>
-          <Text style={styles.instruction}>Opening your private jar…</Text>
-        </View>
+        <SurfaceCard style={styles.section}>
+          <Text style={[styles.heading, styles.centerText]}>{STRINGS.verified}</Text>
+          <Text style={[styles.instruction, styles.centerText]}>Opening your private jar…</Text>
+        </SurfaceCard>
       )}
 
       {phase === 'mismatch' && (
-        <View style={styles.section}>
-          <Text style={styles.heading}>{STRINGS.mismatch}</Text>
+        <SurfaceCard style={styles.section}>
+          <Text style={[styles.heading, styles.centerText]}>{STRINGS.mismatch}</Text>
           <Pressable
             style={styles.button}
             onPress={async () => {
@@ -640,16 +670,16 @@ export default function PairingScreen({
           >
             <Text style={styles.buttonText}>{STRINGS.createRoom}</Text>
           </Pressable>
-        </View>
+        </SurfaceCard>
       )}
 
       {phase === 'demo' && isSoloDemoEnabled() && (
-        <View style={styles.section}>
-          <Text style={styles.heading}>Solo Demo Mode</Text>
-          <Text style={styles.instruction}>
+        <SurfaceCard style={styles.section}>
+          <Text style={[styles.heading, styles.centerText]}>Solo Demo Mode</Text>
+          <Text style={[styles.instruction, styles.centerText]}>
             100% local. No Worker or Supabase requests are made in this mode.
           </Text>
-        </View>
+        </SurfaceCard>
       )}
     </ScrollView>
   );
@@ -658,61 +688,130 @@ export default function PairingScreen({
 const makeStyles = (colors: Palette, headingFont?: string) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.bg },
-    content: { padding: 24, paddingTop: 64, paddingBottom: 48 },
+    content: { padding: 24, paddingTop: 52, paddingBottom: 48, flexGrow: 1, justifyContent: 'center' },
+    hero: { alignItems: 'center', marginBottom: 26, gap: 6 },
+    heroHalo: {
+      width: 96,
+      height: 96,
+      borderRadius: 48,
+      backgroundColor: colors.accentSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 4,
+    },
     title: {
-      color: colors.accent,
-      fontSize: 15,
-      letterSpacing: 2,
-      textTransform: 'uppercase',
-      marginBottom: 24,
+      color: colors.textPrimary,
+      fontSize: 32,
+      fontWeight: '600',
+      letterSpacing: 0.5,
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
-    section: { gap: 14, marginTop: 12 },
+    tagline: {
+      color: colors.textSecondary,
+      fontSize: 14,
+      textAlign: 'center',
+    },
+    trustLine: {
+      color: colors.textMuted,
+      fontSize: 12,
+      textAlign: 'center',
+      marginTop: 2,
+    },
+    section: { gap: 14, padding: 22 },
     heading: {
       color: colors.textPrimary,
-      fontSize: 24,
+      fontSize: 22,
       fontWeight: '600',
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
-    label: { color: colors.textSecondary, fontSize: 13 },
+    centerText: { textAlign: 'center' },
+    stepsHint: {
+      color: colors.textSecondary,
+      fontSize: 12,
+      lineHeight: 17,
+      marginTop: -6,
+    },
+    label: { color: colors.textSecondary, fontSize: 13, fontWeight: '600', marginBottom: -6 },
     input: {
       borderColor: colors.border,
       borderWidth: 1,
-      borderRadius: 10,
+      borderRadius: 16,
       color: colors.textPrimary,
       backgroundColor: colors.surfaceRaised,
-      paddingHorizontal: 14,
-      paddingVertical: 10,
+      paddingHorizontal: 16,
+      paddingVertical: 13,
       fontSize: 16,
     },
     button: {
       backgroundColor: colors.accent,
-      borderRadius: 12,
-      paddingVertical: 14,
+      borderRadius: 999,
+      paddingVertical: 15,
       alignItems: 'center',
+      shadowColor: colors.accent,
+      shadowOpacity: 0.22,
+      shadowRadius: 10,
+      shadowOffset: { width: 0, height: 4 },
+      elevation: 3,
     },
-    secondary: { backgroundColor: colors.surfaceRaised },
-    ghost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.border },
-    danger: { backgroundColor: colors.danger },
+    secondary: {
+      backgroundColor: colors.surfaceRaised,
+      borderWidth: 1,
+      borderColor: colors.border,
+      shadowOpacity: 0,
+      elevation: 0,
+    },
+    ghost: {
+      backgroundColor: 'transparent',
+      borderWidth: 1,
+      borderColor: colors.border,
+      shadowOpacity: 0,
+      elevation: 0,
+    },
+    dangerOutline: {
+      backgroundColor: 'transparent',
+      borderWidth: 1,
+      borderColor: colors.danger,
+      shadowOpacity: 0,
+      elevation: 0,
+    },
     buttonText: { color: colors.onAccent, fontWeight: '700', fontSize: 16 },
+    secondaryText: { color: colors.textPrimary, fontWeight: '600', fontSize: 16 },
     ghostText: { color: colors.textSecondary, fontWeight: '600', fontSize: 15 },
-    error: { color: colors.danger, fontSize: 14 },
-    qrBox: { alignSelf: 'center', padding: 16, backgroundColor: '#ffffff', borderRadius: 12 },
+    dangerOutlineText: { color: colors.danger, fontWeight: '600', fontSize: 15 },
+    error: { color: colors.danger, fontSize: 14, textAlign: 'center' },
+    qrBox: {
+      alignSelf: 'center',
+      padding: 16,
+      backgroundColor: '#ffffff',
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
     countdown: {
       color: colors.textPrimary,
-      fontSize: 22,
+      fontSize: 20,
+      fontWeight: '600',
       textAlign: 'center',
       fontVariant: ['tabular-nums'],
     },
-    cameraBox: { height: 300, borderRadius: 16, overflow: 'hidden', backgroundColor: '#000' },
+    cameraBox: { height: 280, borderRadius: 20, overflow: 'hidden', backgroundColor: '#000' },
+    codeCard: {
+      backgroundColor: colors.surfaceRaised,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingVertical: 18,
+      alignItems: 'center',
+    },
     code: {
       color: colors.textPrimary,
-      fontSize: 48,
+      fontSize: 42,
       fontWeight: '700',
       letterSpacing: 6,
       textAlign: 'center',
       fontVariant: ['tabular-nums'],
+      ...(headingFont ? { fontFamily: headingFont } : {}),
     },
-    instruction: { color: colors.textSecondary, fontSize: 15, lineHeight: 21 },
-    hint: { color: colors.accent, fontSize: 13 },
+    instruction: { color: colors.textSecondary, fontSize: 14, lineHeight: 20 },
+    hint: { color: colors.accent, fontSize: 13, fontWeight: '600' },
   });

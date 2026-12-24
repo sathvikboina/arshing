@@ -11,11 +11,12 @@ import {
   Text,
   View,
 } from 'react-native';
-import { File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import { Accelerometer } from 'expo-sensors';
 import { BRAND } from '../branding/brand.config';
 import { STRINGS } from '../i18n/en';
-import { PlaybackController, type PlayableClip } from '../services/audio';
+import { PlaybackController } from '../services/audio';
+import { clipFileUri, isPlayable, toPlayable } from '../utils/clips';
 import { preferences, type AppPreferences } from '../services/preferences';
 import { isCameraSheetOpen } from '../services/cameraSession';
 import { registerPlaybackInterrupt } from '../services/audio';
@@ -44,6 +45,7 @@ import {
   type MoodTag,
   type TimeOfDayTag,
 } from '../types/models';
+import { ArshMark, MoonIcon, PlayIcon, ShuffleIcon, StarIcon, StopIcon } from '../components/Icons';
 import { SurfaceCard } from '../components/SurfaceCard';
 import { StatusBadge, type ClipStatus } from '../components/StatusBadge';
 import MediaVaultPanel from './MediaVaultPanel';
@@ -51,26 +53,6 @@ import { useTheme } from '../theme/ThemeProvider';
 import { radii, type Palette } from '../theme/tokens';
 
 type Tab = 'received' | 'sent' | 'favorites';
-
-function clipFileUri(id: string): string {
-  return new File(Paths.document, 'arsh', 'vault', `${id}.m4a`).uri;
-}
-
-function isPlayable(clip: ClipRow): boolean {
-  return clip.audio_state === 'present' && clip.local_uri !== null;
-}
-
-function toPlayable(clip: ClipRow): PlayableClip {
-  return {
-    id: clip.id,
-    uri: clipFileUri(clip.id),
-    is_favorite: clip.is_favorite,
-    played_count: clip.played_count,
-    last_played_at: clip.last_played_at,
-    audio_state: clip.audio_state,
-    is_clip_locked: clip.is_clip_locked,
-  };
-}
 
 function statusLabel(clip: ClipRow): { text: string; tone: 'ok' | 'wait' | 'warn' | 'bad' } {
   if (clip.audio_state === 'reclaimed') return { text: 'Reclaimed', tone: 'warn' };
@@ -89,7 +71,7 @@ function statusLabel(clip: ClipRow): { text: string; tone: 'ok' | 'wait' | 'warn
     case 'failed':
       return { text: 'Failed', tone: 'bad' };
     default:
-      return { text: 'Waiting', tone: 'wait' };
+      return { text: 'Waiting for partner', tone: 'wait' };
   }
 }
 
@@ -121,6 +103,7 @@ export default function VaultScreen({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [playAllActive, setPlayAllActive] = useState(false);
   const [sleepQueueActive, setSleepQueueActive] = useState(false);
+  const [sleepExpanded, setSleepExpanded] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<AppPreferences>(() => preferences.get());
   const [shakeToast, setShakeToast] = useState<ShakeToastState | null>(null);
@@ -466,7 +449,11 @@ export default function VaultScreen({
             onPress={() => void onPlayOne(item)}
             disabled={!playable}
           >
-            <Text style={styles.playIcon}>{isPlaying ? '■' : '▶'}</Text>
+            {isPlaying ? (
+              <StopIcon size={14} color={colors.accent} />
+            ) : (
+              <PlayIcon size={16} color={colors.accent} />
+            )}
           </Pressable>
           <View style={styles.cardMeta}>
             <View style={styles.tagRow}>
@@ -502,10 +489,13 @@ export default function VaultScreen({
             style={styles.star}
             onPress={() => void onToggleFavorite(item)}
             hitSlop={8}
+            accessibilityLabel={item.is_favorite === 1 ? 'Remove favorite' : 'Mark favorite'}
           >
-            <Text style={[styles.starText, item.is_favorite === 1 && styles.starOn]}>
-              {item.is_favorite === 1 ? '★' : '☆'}
-            </Text>
+            <StarIcon
+              size={20}
+              color={item.is_favorite === 1 ? colors.accent : colors.textMuted}
+              filled={item.is_favorite === 1}
+            />
           </Pressable>
         </View>
 
@@ -584,7 +574,7 @@ export default function VaultScreen({
               onPress={() => onDelete(item)}
               disabled={busyId === item.id}
             >
-              <Text style={styles.smallButtonText}>{STRINGS.delete}</Text>
+              <Text style={[styles.smallButtonText, styles.smallDangerText]}>{STRINGS.delete}</Text>
             </Pressable>
           </View>
         )}
@@ -669,23 +659,63 @@ export default function VaultScreen({
         ))}
       </View>
 
-      <Pressable
-        style={[
-          styles.playAll,
-          playableInTab.length === 0 && styles.disabled,
-          playAllActive && styles.playAllActive,
-        ]}
-        onPress={() => void onPlayAll()}
-        disabled={playableInTab.length === 0}
-      >
-        <Text style={styles.playAllText}>
-          {playAllActive
-            ? STRINGS.stop
-            : `${BRAND.features.keepsakeV11 ? 'Smart shuffle' : STRINGS.playAll} (${playableInTab.length})`}
-        </Text>
-      </Pressable>
+      <View style={styles.actionRow}>
+        <Pressable
+          style={[
+            styles.playAll,
+            playableInTab.length === 0 && styles.disabled,
+            playAllActive && styles.playAllActive,
+          ]}
+          onPress={() => void onPlayAll()}
+          disabled={playableInTab.length === 0}
+        >
+          {playAllActive ? (
+            <StopIcon size={13} color={colors.onAccent} />
+          ) : BRAND.features.keepsakeV11 ? (
+            <ShuffleIcon size={15} color={colors.onAccent} />
+          ) : (
+            <PlayIcon size={14} color={colors.onAccent} />
+          )}
+          <Text style={styles.playAllText}>
+            {playAllActive
+              ? STRINGS.stop
+              : `${BRAND.features.keepsakeV11 ? 'Smart shuffle' : STRINGS.playAll} (${playableInTab.length})`}
+          </Text>
+        </Pressable>
+        {BRAND.features.keepsakeV11 && (
+          <Pressable
+            style={[
+              styles.sleepToggle,
+              (sleepExpanded || sleepQueueActive) && styles.sleepToggleActive,
+            ]}
+            onPress={() => {
+              if (!sleepQueueActive) setSleepExpanded((prev) => !prev);
+            }}
+            disabled={sleepQueueActive}
+            accessibilityRole="button"
+            accessibilityState={{
+              expanded: sleepExpanded || sleepQueueActive,
+              disabled: sleepQueueActive,
+            }}
+            accessibilityLabel="Sleep Audio Queue"
+          >
+            <MoonIcon
+              size={15}
+              color={sleepExpanded || sleepQueueActive ? colors.accent : colors.textSecondary}
+            />
+            <Text
+              style={[
+                styles.sleepToggleText,
+                (sleepExpanded || sleepQueueActive) && styles.sleepToggleTextActive,
+              ]}
+            >
+              {sleepQueueActive ? 'Sleeping' : 'Sleep'}
+            </Text>
+          </Pressable>
+        )}
+      </View>
 
-      {BRAND.features.keepsakeV11 && (
+      {BRAND.features.keepsakeV11 && (sleepExpanded || sleepQueueActive) && (
         <View style={styles.sleepPanel}>
           <View style={styles.sleepHeader}>
             <Text style={styles.sleepTitle}>
@@ -790,13 +820,18 @@ export default function VaultScreen({
         renderItem={renderClip}
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
-          <Text style={styles.empty}>
-            {tab === 'favorites'
-              ? STRINGS.emptyFavorites
-              : tab === 'sent'
-                ? 'No kisses sent yet — hold the orb on Home to share one'
-                : STRINGS.emptyKisses}
-          </Text>
+          <SurfaceCard style={styles.emptyCard}>
+            <View style={styles.emptyHalo}>
+              <ArshMark size={40} primaryColor={colors.accent} secondaryColor="#F2B880" />
+            </View>
+            <Text style={styles.empty}>
+              {tab === 'favorites'
+                ? STRINGS.emptyFavorites
+                : tab === 'sent'
+                  ? 'No kisses sent yet — hold the orb on Home to share one'
+                  : STRINGS.emptyKisses}
+            </Text>
+          </SurfaceCard>
         }
       />
         </>
@@ -858,15 +893,57 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
     tabActive: { backgroundColor: colors.surfaceRaised },
     tabText: { color: colors.textSecondary, fontSize: 14, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     tabTextActive: { color: colors.textPrimary },
+    actionRow: { flexDirection: 'row', gap: 10, marginTop: 12, alignItems: 'center' },
     playAll: {
-      marginTop: 10,
+      flex: 1,
+      flexDirection: 'row',
+      gap: 8,
       backgroundColor: colors.accent,
-      borderRadius: 12,
+      borderRadius: radii.pill,
       paddingVertical: 12,
+      paddingHorizontal: 16,
       alignItems: 'center',
+      justifyContent: 'center',
+      shadowColor: colors.accent,
+      shadowOpacity: 0.2,
+      shadowRadius: 8,
+      shadowOffset: { width: 0, height: 3 },
+      elevation: 2,
     },
     playAllActive: { opacity: 0.75 },
-    playAllText: { color: colors.onAccent, fontWeight: '700', fontSize: 15, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    playAllText: { color: colors.onAccent, fontWeight: '700', fontSize: 14, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    sleepToggle: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingVertical: 12,
+      paddingHorizontal: 14,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    sleepToggleActive: {
+      backgroundColor: colors.accentSoft,
+      borderColor: colors.accent,
+    },
+    sleepToggleText: { color: colors.textSecondary, fontWeight: '600', fontSize: 13, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    sleepToggleTextActive: { color: colors.accent },
+    emptyCard: {
+      alignItems: 'center',
+      paddingVertical: 32,
+      paddingHorizontal: 24,
+      marginTop: 14,
+      gap: 14,
+    },
+    emptyHalo: {
+      width: 68,
+      height: 68,
+      borderRadius: 34,
+      backgroundColor: colors.accentSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     sleepPanel: {
       marginTop: 10,
       borderRadius: 14,
@@ -914,7 +991,6 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    playIcon: { color: colors.accent, fontSize: 16 },
     cardMeta: { flex: 1, gap: 4 },
     tagRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
     contextTag: { color: colors.accent, fontSize: 12, fontWeight: '700', textTransform: 'uppercase', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
@@ -938,8 +1014,6 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
     statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
     played: { color: colors.textMuted, fontSize: 11, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     star: { padding: 2 },
-    starText: { color: colors.textMuted, fontSize: 22 },
-    starOn: { color: colors.accent },
     keepsakeActions: { flexDirection: 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' },
     editor: {
       marginTop: 10,
@@ -969,15 +1043,15 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       paddingHorizontal: 14,
     },
     smallDanger: { backgroundColor: colors.danger },
+    smallDangerText: { color: colors.onAccent },
     smallButtonText: { color: colors.textPrimary, fontSize: 13, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     deleteLink: { alignSelf: 'flex-end', marginTop: 8 },
     deleteLinkText: { color: colors.textSecondary, fontSize: 12, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     empty: {
       color: colors.textSecondary,
-      fontSize: 17,
-      lineHeight: 25,
+      fontSize: 16,
+      lineHeight: 24,
       textAlign: 'center',
-      marginTop: 32,
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
     disabled: { opacity: 0.4 },

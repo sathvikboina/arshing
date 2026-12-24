@@ -17,7 +17,7 @@ Phase 2 behavior is ported read-only from the archived prototype (`../archive/ar
 
 ## Palettes & typography (`src/theme/tokens.ts`, `ThemeProvider.tsx`)
 
-- **Sunlit Rose Cream (default):** `#FFF8F5` bg, `#FFFFFF` surface, `#E05A7A` accent, `#F4A27E` peach/glow, `#E5B254` gold/warning, `#3B2329` primary text, `#7D5B63` secondary text. Tokens also include the reference blush/peach surfaces (`#FDECE6`, `#FAE2E6`). Dark green remains available via the Settings palette toggle.
+- **Sunlit Rose Cream (default):** `#FFF8F5` bg, `#FFFFFF` surface, `#C43D60` accent (5.02:1 with white), `#B83B3B` danger (5.63:1 with white), `#E5B254` gold/warning, `#3B2329` primary text, `#7D5B63` secondary text. Tokens also include the reference blush/peach surfaces (`#FDECE6`, `#FAE2E6`). Dark green remains available via the Settings palette toggle.
 - **Bedside Dim:** `#2D1C22` bg + `#F2B880` candle-peach accent; applied only while a Sleep Audio Queue session is active and `bedsideDim` is on.
 - **Typography:** heading `Fraunces`, body `PlusJakartaSans` (36,120 B and 29,468 B TTF assets copied from the read-only archive), loaded by default with custom fonts enabled.
 

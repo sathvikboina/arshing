@@ -16,6 +16,7 @@ import PairingScreen from './src/screens/PairingScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import VaultScreen from './src/screens/VaultScreen';
 import { runtime } from './src/services/runtime';
+import { ArshMark, HomeIcon, SettingsIcon, VaultIcon } from './src/components/Icons';
 import { ThemeProvider, useTheme } from './src/theme/ThemeProvider';
 import { FONT_ASSETS } from './src/theme/fonts';
 import type { Palette } from './src/theme/tokens';
@@ -57,11 +58,12 @@ function AppShell({
   if (!fontsLoaded && !fontsError && BRAND.features.customFonts) {
     return (
       <SafeAreaView style={styles.root}>
-        <StatusBar style="light" />
+        <StatusBar style={paletteName === 'sunlitRoseCream' ? 'dark' : 'light'} />
         <View style={styles.loading}>
+          <ArshMark size={64} primaryColor={colors.accent} secondaryColor="#F2B880" />
           <Text style={styles.brand}>{BRAND.displayName}</Text>
-          <ActivityIndicator color={colors.accent} />
           <Text style={styles.loadingText}>Opening your private jar…</Text>
+          <ActivityIndicator color={colors.accent} style={styles.spinner} />
         </View>
       </SafeAreaView>
     );
@@ -69,12 +71,13 @@ function AppShell({
 
   return (
     <SafeAreaView style={styles.root}>
-      <StatusBar style={paletteName === 'darkGreen' ? 'light' : 'dark'} />
+      <StatusBar style={paletteName === 'sunlitRoseCream' ? 'dark' : 'light'} />
       {boot === 'loading' && (
         <View style={styles.loading}>
+          <ArshMark size={64} primaryColor={colors.accent} secondaryColor="#F2B880" />
           <Text style={styles.brand}>{BRAND.displayName}</Text>
-          <ActivityIndicator color={colors.accent} />
           <Text style={styles.loadingText}>Opening your private jar…</Text>
+          <ActivityIndicator color={colors.accent} style={styles.spinner} />
         </View>
       )}
 
@@ -105,22 +108,30 @@ function AppShell({
           <View style={styles.nav}>
             {(
               [
-                ['home', STRINGS.navHome],
-                ['vault', STRINGS.navVault],
-                ['settings', STRINGS.navSettings],
-              ] as Array<[Tab, string]>
-            ).map(([key, label]) => (
-              <Pressable
-                key={key}
-                style={[styles.navItem, tab === key && styles.navItemActive]}
-                onPress={() => setTab(key)}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: tab === key }}
-                accessibilityLabel={label}
-              >
-                <Text style={[styles.navText, tab === key && styles.navTextActive]}>{label}</Text>
-              </Pressable>
-            ))}
+                ['home', STRINGS.navHome, HomeIcon],
+                ['vault', STRINGS.navVault, VaultIcon],
+                ['settings', STRINGS.navSettings, SettingsIcon],
+              ] as Array<[Tab, string, typeof HomeIcon]>
+            ).map(([key, label, Icon]) => {
+              const active = tab === key;
+              return (
+                <Pressable
+                  key={key}
+                  style={[styles.navItem, active && styles.navItemActive]}
+                  onPress={() => setTab(key)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={label}
+                >
+                  <Icon
+                    size={19}
+                    color={active ? colors.accent : colors.textSecondary}
+                    strokeWidth={active ? 2 : 1.65}
+                  />
+                  <Text style={[styles.navText, active && styles.navTextActive]}>{label}</Text>
+                </Pressable>
+              );
+            })}
           </View>
         </View>
       )}
@@ -140,15 +151,17 @@ export default function App() {
 const makeStyles = (colors: Palette, headingFont?: string) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.bg },
-    loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14 },
+    loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
     brand: {
-      color: colors.accent,
-      fontSize: 15,
-      letterSpacing: 2,
+      color: colors.textPrimary,
+      fontSize: 22,
+      letterSpacing: 3,
       textTransform: 'uppercase',
+      marginTop: 4,
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
     loadingText: { color: colors.textSecondary, fontSize: 13 },
+    spinner: { marginTop: 8 },
     main: { flex: 1 },
     content: { flex: 1 },
     nav: {
@@ -156,21 +169,29 @@ const makeStyles = (colors: Palette, headingFont?: string) =>
       borderTopWidth: 1,
       borderTopColor: colors.border,
       backgroundColor: colors.surface,
-      paddingHorizontal: 18,
-      paddingTop: 10,
+      paddingHorizontal: 14,
+      paddingTop: 8,
       paddingBottom: 10,
       gap: 8,
+      shadowColor: colors.accent,
+      shadowOpacity: 0.08,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: -4 },
+      elevation: 4,
     },
     navItem: {
       flex: 1,
       alignItems: 'center',
-      paddingVertical: 11,
-      borderRadius: 13,
+      justifyContent: 'center',
+      gap: 3,
+      paddingVertical: 8,
+      borderRadius: 16,
     },
-    navItemActive: { backgroundColor: colors.surfaceRaised },
-    navText: { color: colors.textSecondary, fontSize: 13, fontWeight: '500' },
+    navItemActive: { backgroundColor: colors.accentSoft },
+    navText: { color: colors.textSecondary, fontSize: 11, fontWeight: '500' },
     navTextActive: {
       color: colors.accent,
+      fontWeight: '700',
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
   });

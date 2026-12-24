@@ -11,6 +11,7 @@ const config: ExpoConfig = {
   userInterfaceStyle: 'dark',
   scheme: [BRAND.deepLinkScheme], // Permanent legacy deep-link scheme
   icon: BRAND.iconPath,
+  primaryColor: '#C43D60',
   android: {
     // Frozen permanent developer-owned applicationId for Play uploads.
     // Never derive it from displayName/branding (brand renames must be safe).

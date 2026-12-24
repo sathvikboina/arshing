@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
+  Linking,
   PanResponder,
   Pressable,
   ScrollView,
@@ -12,7 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import {
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
@@ -27,10 +28,11 @@ import {
   PlaybackController,
   RECORDING_OPTIONS,
   UI_MAX_RECORD_MS,
-  type PlayableClip,
 } from '../services/audio';
+import { clipFileUri, isPlayable, toPlayable } from '../utils/clips';
 import { runtime } from '../services/runtime';
 import { preferences } from '../services/preferences';
+import { ArshMark, CameraIcon, HeartIcon, MicIcon } from '../components/Icons';
 import { PillButton } from '../components/PillButton';
 import { SurfaceCard } from '../components/SurfaceCard';
 import PhotoInstantSheet from './PhotoInstantSheet';
@@ -65,26 +67,6 @@ import {
 const CANCEL_SLIDE_PX = 80;
 const KEEP_AWAKE_TAG = 'arsh-recording';
 
-function clipFileUri(id: string): string {
-  return new File(Paths.document, 'arsh', 'vault', `${id}.m4a`).uri;
-}
-
-function isPlayable(clip: ClipRow): boolean {
-  return clip.audio_state === 'present' && clip.local_uri !== null;
-}
-
-function toPlayable(clip: ClipRow): PlayableClip {
-  return {
-    id: clip.id,
-    uri: clipFileUri(clip.id),
-    is_favorite: clip.is_favorite,
-    played_count: clip.played_count,
-    last_played_at: clip.last_played_at,
-    audio_state: clip.audio_state,
-    is_clip_locked: clip.is_clip_locked,
-  };
-}
-
 export default function HomeScreen({
   onNavigate,
 }: {
@@ -105,6 +87,7 @@ export default function HomeScreen({
   const [cancelling, setCancelling] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [openSettingsNeeded, setOpenSettingsNeeded] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [nudgeBusy, setNudgeBusy] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -332,7 +315,7 @@ export default function HomeScreen({
 
       if (durationMs < MIN_DURATION_MS) {
         await deleteTempRecording(uri);
-        showToast('Too short — hold a little longer');
+        showToast('Hold a little longer to record (at least 0.5 s)');
         return;
       }
       if (durationMs > MAX_DURATION_MS) {
@@ -375,11 +358,17 @@ export default function HomeScreen({
     gestureActiveRef.current = true;
     cancelRequestedRef.current = false;
     setError(null);
+    setOpenSettingsNeeded(false);
     try {
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         gestureActiveRef.current = false;
-        setError('Microphone permission is required to record a clip.');
+        setOpenSettingsNeeded(perm.canAskAgain === false);
+        setError(
+          perm.canAskAgain === false
+            ? 'Microphone access is turned off in Settings.'
+            : 'Microphone permission is required to record a clip.'
+        );
         return;
       }
       if (!gestureActiveRef.current) return; // released while permission dialog was up
@@ -491,7 +480,7 @@ export default function HomeScreen({
       ? `${snap.partnerName} is here`
       : online
         ? 'Connected'
-        : 'Offline — clips wait safely';
+        : `Waiting for ${snap.partnerName}`;
 
   if (homeStyle === 'orb') {
     return (
@@ -523,10 +512,15 @@ export default function HomeScreen({
         <SurfaceCard style={styles.headerCard}>
           <View style={styles.headerTop}>
             <View style={styles.headerNames}>
-              <Text style={styles.brand}>{BRAND.displayName}</Text>
-              <Text style={styles.greeting}>
-                {snap.myName} & {snap.partnerName}
-              </Text>
+              <View style={styles.brandRow}>
+                <ArshMark size={18} primaryColor={colors.accent} secondaryColor="#F2B880" />
+                <Text style={styles.brand}>{BRAND.displayName}</Text>
+              </View>
+              <View style={styles.greetingRow}>
+                <Text style={styles.greeting}>{snap.myName}</Text>
+                <HeartIcon size={18} color={colors.accent} filled />
+                <Text style={styles.greeting}>{snap.partnerName}</Text>
+              </View>
             </View>
             <View style={[styles.presencePill, online && styles.presencePillOnline]}>
               <View style={[styles.dot, online && styles.dotOnline]} />
@@ -566,7 +560,7 @@ export default function HomeScreen({
         {snap.storageAlert && (
           <View style={styles.alertBanner}>
             <Text style={styles.alertText}>
-              Storage is almost full. Free space before receiving new clips.
+              Phone storage is low — free space or reclaim old clips in Settings.
             </Text>
             <Pressable onPress={() => runtime.dismissStorageAlert()}>
               <Text style={styles.alertDismiss}>Dismiss</Text>
@@ -576,24 +570,30 @@ export default function HomeScreen({
 
         <View style={styles.orbArea}>
           <View style={styles.orbRow}>
-            <View
-              {...panResponder.panHandlers}
-              style={[
-                styles.orb,
-                recording && styles.orbRecording,
-                cancelling && styles.orbCancelling,
-              ]}
-            >
-              <Text style={styles.orbTime}>
-                {recording ? seconds.toFixed(1) : 'Hold'}
-              </Text>
-              <Text style={styles.orbSub}>
-                {cancelling
-                  ? 'Release to cancel'
-                  : recording
-                    ? 'Release to send'
-                    : 'Press & hold'}
-              </Text>
+            <View style={styles.orbHaloOuter}>
+              <View style={[styles.orbHaloInner, recording && styles.orbHaloInnerRecording]}>
+                <View
+                  {...panResponder.panHandlers}
+                  style={[
+                    styles.orb,
+                    recording && styles.orbRecording,
+                    cancelling && styles.orbCancelling,
+                  ]}
+                >
+                  {recording ? (
+                    <Text style={styles.orbTime}>{seconds.toFixed(1)}</Text>
+                  ) : (
+                    <MicIcon size={34} color={colors.onAccent} strokeWidth={2} />
+                  )}
+                  <Text style={[styles.orbSub, recording && styles.orbSubRecording]}>
+                    {cancelling
+                      ? 'Release to cancel'
+                      : recording
+                        ? 'Release to send'
+                        : 'Hold to record'}
+                  </Text>
+                </View>
+              </View>
             </View>
             {photoInstantsEnabled && (
               <Pressable
@@ -603,7 +603,7 @@ export default function HomeScreen({
                 accessibilityRole="button"
                 accessibilityLabel="Open Moments camera"
               >
-                <Text style={styles.cameraIcon}>📷</Text>
+                <CameraIcon size={22} color={colors.textPrimary} />
                 <Text style={styles.cameraLabel}>Moments</Text>
               </Pressable>
             )}
@@ -676,7 +676,16 @@ export default function HomeScreen({
           </Text>
         </View>
 
-        {error ? <Text style={styles.error}>{error}</Text> : null}
+        {error ? (
+          <View style={styles.errorRow}>
+            <Text style={styles.error}>{error}</Text>
+            {openSettingsNeeded && (
+              <Pressable onPress={() => void Linking.openSettings()} hitSlop={6}>
+                <Text style={styles.openSettingsLink}>Open Settings</Text>
+              </Pressable>
+            )}
+          </View>
+        ) : null}
         {toast ? <Text style={styles.toast}>{toast}</Text> : null}
         {BRAND.features.keepsakeV11 && !snap.demoMode && (
           <Text style={styles.hintSmall}>
@@ -730,6 +739,7 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       gap: 12,
     },
     headerNames: { flex: 1 },
+    brandRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     brand: {
       color: colors.accent,
       fontSize: 12,
@@ -738,12 +748,18 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       ...(headingFont ? { fontFamily: headingFont } : {}),
       ...(bodyFont ? { fontFamily: bodyFont } : {}),
     },
+    greetingRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 7,
+      marginTop: 6,
+    },
     greeting: {
       color: colors.textPrimary,
-      fontSize: 26,
+      fontSize: 25,
       fontWeight: '600',
-      marginTop: 4,
-      lineHeight: 32,
+      lineHeight: 30,
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
     presencePill: {
@@ -827,49 +843,87 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
     },
     alertText: { color: colors.warning, fontSize: 13, flex: 1, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     alertDismiss: { color: colors.accent, fontWeight: '700', fontSize: 13, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
-    orbArea: { alignItems: 'center', marginTop: 6, marginBottom: 18 },
-    orbRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 14 },
+    orbArea: { alignItems: 'center', marginTop: 10, marginBottom: 22 },
+    orbRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 16 },
+    orbHaloOuter: {
+      width: 238,
+      height: 238,
+      borderRadius: 119,
+      backgroundColor: colors.accentSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    orbHaloInner: {
+      width: 204,
+      height: 204,
+      borderRadius: 102,
+      backgroundColor: colors.overlayTint ?? colors.accentSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    orbHaloInnerRecording: {
+      transform: [{ scale: 1.06 }],
+    },
     cameraButton: {
-      width: 64,
-      height: 64,
-      borderRadius: 32,
+      width: 68,
+      height: 68,
+      borderRadius: 34,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 1,
+      gap: 3,
+      shadowColor: colors.accent,
+      shadowOpacity: 0.1,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 4 },
+      elevation: 2,
     },
-    cameraIcon: { fontSize: 22 },
     cameraLabel: { color: colors.textSecondary, fontSize: 10, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     orb: {
-      width: 208,
-      height: 208,
-      borderRadius: 104,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.border,
+      width: 170,
+      height: 170,
+      borderRadius: 85,
+      backgroundColor: colors.accent,
+      borderWidth: 2,
+      borderColor: 'rgba(255,255,255,0.45)',
       alignItems: 'center',
       justifyContent: 'center',
+      gap: 6,
+      shadowColor: colors.accent,
+      shadowOpacity: 0.34,
+      shadowRadius: 22,
+      shadowOffset: { width: 0, height: 10 },
+      elevation: 8,
     },
     orbRecording: {
-      backgroundColor: colors.surfaceRaised,
-      borderColor: colors.accent,
-      transform: [{ scale: 1.04 }],
+      backgroundColor: colors.accent,
+      borderColor: colors.onAccent,
+      transform: [{ scale: 1.05 }],
     },
     orbCancelling: {
-      backgroundColor: colors.surfaceRaised,
-      borderColor: colors.danger,
+      backgroundColor: colors.danger,
+      borderColor: colors.onAccent,
       transform: [{ scale: 0.96 }],
     },
     orbTime: {
-      color: colors.textPrimary,
-      fontSize: 42,
-      fontWeight: '500',
+      color: colors.onAccent,
+      fontSize: 40,
+      fontWeight: '600',
       letterSpacing: -1,
       ...(headingFont ? { fontFamily: headingFont } : {}),
     },
-    orbSub: { color: colors.textSecondary, fontSize: 14, marginTop: 6, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    orbSub: {
+      color: colors.onAccent,
+      fontSize: 13,
+      fontWeight: '600',
+      opacity: 0.95,
+      ...(bodyFont ? { fontFamily: bodyFont } : {}),
+    },
+    orbSubRecording: {
+      opacity: 0.9,
+    },
     hint: { color: colors.textSecondary, fontSize: 13, marginTop: 16, textAlign: 'center', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     maxHint: { color: colors.accent, fontSize: 12, marginTop: 6, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     meterWrap: { width: '100%', alignItems: 'center', marginTop: 6 },
@@ -912,7 +966,9 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       ...(bodyFont ? { fontFamily: bodyFont } : {}),
     },
     noteCount: { color: colors.textMuted, fontSize: 11, alignSelf: 'flex-end', marginTop: 4, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
-    error: { color: colors.danger, fontSize: 14, marginTop: 12, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    errorRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 12 },
+    error: { color: colors.danger, fontSize: 14, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
+    openSettingsLink: { color: colors.accent, fontSize: 14, fontWeight: '700', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     toast: { color: colors.accent, fontSize: 14, marginTop: 12, fontWeight: '600', ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     hintSmall: { color: colors.textMuted, fontSize: 12, marginTop: 10, lineHeight: 17, ...(bodyFont ? { fontFamily: bodyFont } : {}) },
     imHere: {

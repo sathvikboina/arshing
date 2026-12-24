@@ -48,10 +48,10 @@ export const sunlitRoseCreamPalette: Palette = {
   textPrimary: '#3B2329', // CocoaEspresso
   textSecondary: '#7D5B63', // MutedRoseTaupe
   textMuted: '#A07F87', // SoftDustyInk
-  accent: '#E05A7A', // HeartRaspberryRose
-  accentSoft: 'rgba(224, 90, 122, 0.12)',
+  accent: '#C43D60', // HeartRaspberryRose (WCAG AA 5.02:1 with white text)
+  accentSoft: 'rgba(196, 61, 96, 0.12)',
   presenceOnline: '#5E9E7E', // MintSage
-  danger: '#D45D5D', // CoralBerry
+  danger: '#B83B3B', // CoralBerry (WCAG AA 5.63:1 with white text)
   warning: '#E5B254', // ButtercupGold
   onAccent: '#FFFFFF', // SoftMilkWhite (reference onPrimary)
   blushSurface: '#FDECE6', // PeachGlow

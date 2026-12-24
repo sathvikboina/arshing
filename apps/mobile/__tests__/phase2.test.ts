@@ -358,13 +358,14 @@ describe('Phase 2 theme, fonts and playback controller integration', () => {
     expect(sunlitRoseCreamPalette).toMatchObject({
       bg: '#FFF8F5',
       surface: '#FFFFFF',
-      accent: '#E05A7A',
+      accent: '#C43D60',
+      danger: '#B83B3B',
       warning: '#E5B254',
       blushSurface: '#FDECE6',
       textPrimary: '#3B2329',
       textSecondary: '#7D5B63',
     });
-    expect(sunlitRoseCreamPalette.accentSoft).toBe('rgba(224, 90, 122, 0.12)');
+    expect(sunlitRoseCreamPalette.accentSoft).toBe('rgba(196, 61, 96, 0.12)');
     expect(bedsideDimPalette.bg).toBe('#2D1C22');
     expect(bedsideDimPalette.accent).toBe('#F2B880');
     expect(darkGreenPalette.bg).toBe('#121114');

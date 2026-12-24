@@ -8,13 +8,14 @@ import {
   Animated,
   AppState,
   Easing,
+  Linking,
   PanResponder,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import {
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
@@ -29,8 +30,8 @@ import {
   PlaybackController,
   RECORDING_OPTIONS,
   UI_MAX_RECORD_MS,
-  type PlayableClip,
 } from '../services/audio';
+import { clipFileUri, isPlayable, toPlayable } from '../utils/clips';
 import { isCameraSheetOpen } from '../services/cameraSession';
 import { runtime } from '../services/runtime';
 import { preferences } from '../services/preferences';
@@ -49,6 +50,14 @@ import {
   resolveOrbKissOutcome,
   type OrbTransition,
 } from '../services/orbGesture';
+import {
+  ArshMark,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  HeartIcon,
+  SettingsIcon,
+  VaultIcon,
+} from '../components/Icons';
 import PhotoInstantSheet from './PhotoInstantSheet';
 import { useTheme } from '../theme/ThemeProvider';
 import { radii, type Palette } from '../theme/tokens';
@@ -74,27 +83,6 @@ const ORB_HINT_MESSAGE = 'Pull up for Moment · Pull down for Kiss';
 const ORB_KEEP_AWAKE_TAG = 'arsh-orb-kiss-recording';
 const ORB_DEFAULT_MOOD = 'BIG_KISS' as const;
 
-function isPlayable(clip: ClipRow): boolean {
-  return clip.audio_state === 'present' && clip.local_uri !== null;
-}
-
-function toPlayable(clip: ClipRow): PlayableClip {
-  return {
-    id: clip.id,
-    uri: clipFileUri(clip.id),
-    is_favorite: clip.is_favorite,
-    played_count: clip.played_count,
-    last_played_at: clip.last_played_at,
-    audio_state: clip.audio_state,
-    is_clip_locked: clip.is_clip_locked,
-  };
-}
-
-function clipFileUri(id: string): string {
-  // Keep playback path consistent with classic Home / Vault.
-  return new File(Paths.document, 'arsh', 'vault', `${id}.m4a`).uri;
-}
-
 export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = {}) {
   const [snap, setSnap] = useState(() => runtime.getSnapshot());
   const [clips, setClips] = useState<ClipRow[]>([]);
@@ -103,7 +91,11 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
   const [elapsedMs, setElapsedMs] = useState(0);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [hintVisible, setHintVisible] = useState(false);
-  const [toast, setToast] = useState<{ message: string; clipId?: string } | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    clipId?: string;
+    openSettings?: boolean;
+  } | null>(null);
   const [shakeToast, setShakeToast] = useState<ShakeToastState | null>(null);
 
   const { colors, fonts } = useTheme();
@@ -437,7 +429,19 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
         if (gestureRef.current.snapshot.isRecordingPhase) gestureRef.current.reset();
         draggingRef.current = false;
         springBack();
-        showNotice('Microphone permission is required to record a Kiss.');
+        if (perm.canAskAgain === false) {
+          clearToastTimer();
+          setToast({
+            message: 'Microphone access is turned off in Settings.',
+            openSettings: true,
+          });
+          toastTimerRef.current = setTimeout(() => {
+            setToast(null);
+            toastTimerRef.current = null;
+          }, 5000);
+        } else {
+          showNotice('Microphone permission is required to record a Kiss.');
+        }
         return;
       }
       const afterPermission = gestureRef.current.snapshot;
@@ -555,26 +559,38 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
           dragY.setValue(clampedY);
           if (transition.type === 'startKiss') {
             hapticImpactLight();
-            dragScale.setValue(1.03);
+            Animated.spring(dragScale, {
+              toValue: 1.03,
+              useNativeDriver: true,
+              tension: 260,
+              friction: 18,
+            }).start();
             void beginKissRecording();
             return;
           }
           if (transition.type === 'openMoment') {
-            hapticImpactLight();
             draggingRef.current = false;
             springBack();
+            if (!photoInstantsEnabled) {
+              showHint();
+              return;
+            }
+            hapticImpactLight();
             setCameraOpen(true);
             return;
           }
           if (transition.type === 'cancelKiss') {
             hapticImpactMedium();
             setCancelling(true);
-            dragScale.setValue(0.94);
+            Animated.spring(dragScale, {
+              toValue: 0.94,
+              useNativeDriver: true,
+              tension: 260,
+              friction: 18,
+            }).start();
             return;
           }
-          if (recordingRef.current) {
-            dragScale.setValue(gestureRef.current.snapshot.cancelRequested ? 0.94 : 1.03);
-          } else {
+          if (!recordingRef.current) {
             dragScale.setValue(1 - Math.min(0.08, Math.abs(clampedY) / 900));
           }
         },
@@ -592,6 +608,8 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
       dragScale,
       dragY,
       handleReleaseTransition,
+      photoInstantsEnabled,
+      showHint,
       springBack,
     ]
   );
@@ -723,9 +741,9 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
     <View style={styles.screen}>
       <View style={styles.header}>
         <View style={styles.namesRow}>
-          <Text style={styles.names}>
-            {snap.myName} & {snap.partnerName}
-          </Text>
+          <Text style={styles.names}>{snap.myName}</Text>
+          <HeartIcon size={14} color={colors.accent} filled />
+          <Text style={styles.names}>{snap.partnerName}</Text>
           {hasUnread ? (
             <Animated.View
               style={[styles.unreadDot, { opacity: unreadOpacity }]}
@@ -736,10 +754,16 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
       </View>
 
       <View style={styles.stage}>
-        <View style={styles.cueTop} pointerEvents="none">
-          <Text style={styles.chevron}>⌃</Text>
-          <Text style={styles.cueLabel}>Moment</Text>
-        </View>
+        {photoInstantsEnabled ? (
+          <View style={styles.cueTop} pointerEvents="none">
+            <ChevronUpIcon size={20} color={colors.textSecondary} />
+            <Text style={styles.cueLabel}>Moment</Text>
+          </View>
+        ) : (
+          <View style={styles.cueTop} pointerEvents="none">
+            <Text style={styles.cueLabel}>Voice Jar</Text>
+          </View>
+        )}
 
         <View style={styles.orbWrap}>
           <Animated.View
@@ -781,18 +805,26 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
                 />
                 <Text style={styles.recordingTime}>{seconds.toFixed(1)}</Text>
                 <Text style={styles.recordingHint}>
-                  {cancelling ? 'Release to cancel' : 'Release to send'}
+                  {cancelling
+                    ? 'Release to cancel'
+                    : elapsedMs >= 700 &&
+                        recorderState.metering != null &&
+                        recorderState.metering < -55
+                      ? 'Mic level is very low'
+                      : 'Release to send'}
                 </Text>
               </>
             ) : (
-              <View style={styles.orbCore} />
+              <View style={styles.orbCore}>
+                <ArshMark size={54} primaryColor={colors.accent} secondaryColor="#F2B880" />
+              </View>
             )}
           </Animated.View>
         </View>
 
         <View style={styles.cueBottom} pointerEvents="none">
           <Text style={styles.cueLabel}>Kiss</Text>
-          <Text style={styles.chevron}>⌄</Text>
+          <ChevronDownIcon size={20} color={colors.textSecondary} />
         </View>
       </View>
 
@@ -809,11 +841,26 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
               >
                 <Text style={styles.undoText}>{STRINGS.undo}</Text>
               </Pressable>
+            ) : toast.openSettings ? (
+              <Pressable
+                onPress={() => {
+                  clearToastTimer();
+                  setToast(null);
+                  void Linking.openSettings();
+                }}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Open Settings"
+              >
+                <Text style={styles.undoText}>Open Settings</Text>
+              </Pressable>
             ) : null}
           </View>
         ) : hintVisible ? (
           <View style={styles.hintPill} pointerEvents="none" accessibilityLiveRegion="polite">
-            <Text style={styles.hintText}>{ORB_HINT_MESSAGE}</Text>
+            <Text style={styles.hintText}>
+              {photoInstantsEnabled ? ORB_HINT_MESSAGE : 'Pull down to record a Kiss'}
+            </Text>
           </View>
         ) : shakeToast ? (
           <View style={styles.shakePill} pointerEvents="none" accessibilityLiveRegion="polite">
@@ -832,7 +879,7 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
           accessibilityRole="button"
           accessibilityLabel="Vault"
         >
-          <Text style={styles.navIcon}>▦</Text>
+          <VaultIcon size={20} color={colors.textSecondary} />
           <Text style={styles.navLabel}>Vault</Text>
         </Pressable>
         <Pressable
@@ -841,7 +888,7 @@ export default function OrbHome({ onOpenVault, onOpenSettings }: OrbHomeProps = 
           accessibilityRole="button"
           accessibilityLabel="Settings"
         >
-          <Text style={styles.navIcon}>⚙</Text>
+          <SettingsIcon size={20} color={colors.textSecondary} />
           <Text style={styles.navLabel}>Settings</Text>
         </Pressable>
       </View>
@@ -888,7 +935,6 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
     },
     cueTop: { alignItems: 'center', gap: 2, opacity: 0.55 },
     cueBottom: { alignItems: 'center', gap: 2, opacity: 0.55 },
-    chevron: { color: colors.textSecondary, fontSize: 22, lineHeight: 24 },
     cueLabel: {
       color: colors.textSecondary,
       fontSize: 12,
@@ -934,12 +980,12 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       borderColor: colors.danger,
     },
     orbCore: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
+      width: 96,
+      height: 96,
+      borderRadius: 48,
       backgroundColor: colors.accentSoft,
-      borderWidth: 1,
-      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     recordingRing: {
       position: 'absolute',
@@ -1043,7 +1089,6 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       opacity: 0.55,
     },
     navButton: { alignItems: 'center', gap: 2, paddingHorizontal: 14, paddingVertical: 6 },
-    navIcon: { color: colors.textSecondary, fontSize: 18 },
     navLabel: {
       color: colors.textSecondary,
       fontSize: 11,
