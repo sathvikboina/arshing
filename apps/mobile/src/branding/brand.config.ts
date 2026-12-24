@@ -18,14 +18,16 @@ export const BRAND = {
   },
   privacyPolicyUrl: 'https://sathvikboina.github.io/arsh-privacy/',
   supportEmail: 'sathvihelper@gmail.com',
-  // Phase 2 (V1.1) ships behind explicit flags so the V1 dark-green UI remains
-  // the safe default and any feature can be killed from this one file.
+  // Phase 2 (V1.1) ships behind explicit flags so any feature can be killed
+  // from this one file. Sunlit Rose Cream is the default when enabled; the
+  // dark-green palette remains available via Settings.
   features: {
     keepsakeV11: true,
     sunlitRoseCreamTheme: true,
     customFonts: true,
-    // V1.2 (optional, gated on Phase 1+2 on-device QA): local photo/video vault
-    // and explicit encrypted .arsh parcel exchange. Media never auto-syncs.
+    // V1.2 (gated on device QA): Moments vault for imported/captured media and
+    // explicit encrypted .arsh parcel exchange. Imported media never auto-syncs;
+    // camera-captured Moments require photoInstants below.
     mediaVault: true,
     // Phase 3.1 (off by default; enable for QA builds after device gates pass):
     // in-app camera capture (tap photo / hold short video) + explicit P2P

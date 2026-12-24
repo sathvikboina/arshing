@@ -89,8 +89,9 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
   {
     version: 3,
     sql: `
-      -- Phase 3 local photo/video vault. Media never enters the sync manifest;
-      -- only explicit encrypted parcel export/import moves it between phones.
+      -- Phase 3 media vault (Moments). Imported media never enters the sync
+      -- manifest and moves only via explicit encrypted .arsh parcels; Phase 3.1
+      -- camera-captured Moments later sync P2P via v4-v6 columns.
       CREATE TABLE IF NOT EXISTS media_items (
         id TEXT PRIMARY KEY,
         media_type TEXT NOT NULL CHECK (media_type IN ('photo', 'video')),

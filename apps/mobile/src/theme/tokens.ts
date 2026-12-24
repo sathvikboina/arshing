@@ -1,5 +1,6 @@
-// Theme tokens. V1 default remains the dark green/brown palette; Phase 2 adds
-// optional Sunlit Rose Cream + Bedside Dim palettes behind brand.config flags.
+// Theme tokens. Phase 2 makes Sunlit Rose Cream the default palette (with a
+// dark-green toggle preserved in Settings) and adds Bedside Dim for active
+// Sleep Audio sessions; the dark-green tokens below remain the fallback base.
 export const colors = {
   bg: '#121114',
   surface: '#1B191F',

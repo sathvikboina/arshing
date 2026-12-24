@@ -1,6 +1,8 @@
-// Phase 3 local photo/video vault panel. Media is stored only in app-private
-// `arsh/kisses` and never enters the WebRTC/DO manifest sync. Export/import is
-// exclusively via explicit password-protected .arsh parcels (10+ char password).
+// Phase 3/3.1 Moments vault panel. Media is stored only in app-private
+// `arsh/kisses`. Imported media and sealed parcels never enter WebRTC/DO
+// manifest sync; camera-captured Moments (photoInstants) sync P2P to the
+// partner, while everything else moves only via explicit password-protected
+// .arsh parcels (10+ char password).
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
