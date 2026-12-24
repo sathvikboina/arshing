@@ -67,7 +67,7 @@ Existing `direction` (`sent | received`), filename, size, note, mood/time, favor
 
 - `apps/mobile/__tests__/phase4.test.ts` (**25 tests**): v3→v6 migration/constraints, photo normalization/cleanup, JPEG-only/8 MiB validation, queued storage, protocol validation, offline→online delivery, duplicate skip, checksum/magic rejection, tampered-chunk retry, photo tap + Undo row/file cleanup, 3-second delayed dispatch and persisted `next_retry_at` grace gate, video `< 1.0 s` silent discard, valid video mute state/duration/SHA/temp cleanup, non-MP4/over-30 s/over-50 MiB rejection, `video_instant` multi-chunk delivery + duplicate preservation + atomic commit-before-ACK, camera-granted/mic-denied fallback, and Moment delete-for-both (`DELETE_MOMENT` + `deleted_media_ids`).
 - `apps/mobile/__tests__/transfer.test.ts` additionally covers online/offline delete-for-both flush and delayed/duplicate chunk and commit rejection; `db.test.ts` covers schema v6 migrations.
-- Latest full run: mobile **206/206 pass in 19 suites**; worker **32/32 pass**; worker + mobile `tsc --noEmit` pass.
+- Latest full run: mobile **209/209 pass in 20 suites**; worker **32/32 pass**; worker + mobile `tsc --noEmit` pass.
 - `expo config --type public` loads Arsh / `arsh` / `com.sathvik.voicejar` with `allowBackup: false`, `recordAudioAndroid: true`, `withSQLiteVecExtension: false`, `withArm64Only`, and photos+videos permission copy.
 
 ## Device QA gates (blocked here — no Android SDK/device)

@@ -14,7 +14,7 @@ The visible Arsh logo lives in **`apps/mobile/assets/`** and is wired to Android
 
 | Asset | Dimensions | Used for | Notes |
 | --- | --- | --- | --- |
-| `apps/mobile/assets/icon.png` | 1024 × 1024 (RGBA) | App icon (`BRAND.iconPath`) | Custom Raspberry Rose → Peach Gold heart-with-voicewave mark on `#FFF8F5`. |
+| `apps/mobile/assets/icon.png` | 1024 × 1024 (RGBA) | App icon (`BRAND.iconPath`) | Custom Raspberry Rose heart-with-voicewave mark on `#FFF8F5`. |
 | `apps/mobile/assets/android-icon-foreground.png` | 1024 × 1024 (RGBA) | Android adaptive icon foreground (`BRAND.adaptiveIcon.foregroundImage`) | Centered inside the 66% safe zone (`bbox 279,333–745,755`). |
 | `apps/mobile/assets/android-icon-background.png` | 1024 × 1024 (RGBA) | Android adaptive icon background (`BRAND.adaptiveIcon.backgroundImage`) | Paired with `backgroundColor: '#FFF8F5'`. |
 | `apps/mobile/assets/android-icon-monochrome.png` | 1024 × 1024 (RGBA) | Android themed/monochrome icon (`BRAND.adaptiveIcon.monochromeImage`) | Used on Android 13+ themed icons (inside 66% safe zone). |
@@ -106,7 +106,7 @@ arsh-monorepo/
 **Git state conventions**
 - `main` tracks `origin/main` (`git@github.com:sathvikboina/arshing.git`).
 - `apps/mobile/android/` is **generated** by prebuild and gitignored — edit config/assets, never commit it.
-- `docs/work.md` is the current tracked Markdown work log. `docs/work-log-2026-12-24.md` was intentionally removed in the docs-sync commit `ee443af` — do not resurrect it unless asked.
+- Work logs live in generated `docs/Arsh_Work_Log_2026-12-24.docx` / `.xlsx`. The old Markdown logs (`docs/work.md`, `docs/work-log-2026-12-24.md`) were intentionally removed — do not resurrect them unless asked.
 - `name-change` is deliberately untracked. Leave it alone.
 
 ---
@@ -116,7 +116,7 @@ arsh-monorepo/
 | Package | Stack | Entry point | Tests | Typecheck |
 | --- | --- | --- | --- | --- |
 | Root (`package.json`) | npm scripts orchestrating both apps | — | `npm test` | `npm run typecheck` |
-| `apps/mobile` | Expo `~58.1.4`, React Native `0.88.2`, React `19.3.0`, TypeScript, Jest 30 + ts-jest | `index.ts` → `App.tsx` | `npm --prefix apps/mobile test` → **206/206 in 19 suites** | `npm --prefix apps/mobile run typecheck` |
+| `apps/mobile` | Expo `~58.1.4`, React Native `0.88.2`, React `19.3.0`, TypeScript, Jest 30 + ts-jest | `index.ts` → `App.tsx` | `npm --prefix apps/mobile test` → **209/209 in 20 suites** | `npm --prefix apps/mobile run typecheck` |
 | `apps/worker` | Cloudflare Workers, Wrangler `4.176.0`, SQLite Durable Object, Vitest `5.1.2` + `@cloudflare/vitest-plugin` | `src/index.ts` | `npm --prefix apps/worker test` → **32/32 in 2 files** | `npm --prefix apps/worker run typecheck` |
 
 ### Root commands (`arsh-monorepo/package.json`)
@@ -305,12 +305,13 @@ Key limits: audio max 256 KB, chunk 16 KB, duration 500 ms–8500 ms (UI cap 8 s
 
 ## 5. Tests & what they cover
 
-**Mobile (`apps/mobile/__tests__/`, 19 suites, 206 tests):**
+**Mobile (`apps/mobile/__tests__/`, 20 suites, 209 tests):**
 
 | Suite | Covers |
 | --- | --- |
 | `arshbak.test.ts` | ARSH1 backup tampering/validation |
 | `branding.test.ts` | Frozen production branding/identity |
+| `clips.test.ts` | Clip playback URI/playability/PlayableClip helpers |
 | `crypto.test.ts` | HKDF-SHA256 separation + pairing crypto |
 | `db.test.ts` | SQLite schema audit, migrations (v1/v2/v3), CHECK constraints |
 | `lifecycle.test.ts` | Backgrounding teardown/cold-start recovery |
@@ -359,9 +360,8 @@ Related build knobs:
 | --- | --- |
 | `../README.md` | Primary product source of truth: Kisses vs Moments, capture/send, delete-for-both, compact Export/Backup, favorites-first Play All, Sunlit Rose Cream default, Orb Home, schema v6, verified vs blocked gates, commands. |
 | `docs/where-everything-is.md` | **This file** — codebase map / index of everything. |
-| `docs/work.md` | Current Markdown work log: full project history, today's commits, provenance, verification snapshot, gaps, next steps. |
-| `docs/Arsh_Work_Log_2026-12-24.xlsx` | Spreadsheet work log (sheets: Summary, Timeline, Verification, Inspired From Archive, Not Copied, Open Gates, Next Steps). Canonical copy; root `../Arsh_Work_Log_2026-12-24.xlsx` is older. |
-| `docs/Arsh_Work_Log_2026-12-24.docx` | Word version of the work log. Canonical copy; root `../Arsh_Work_Log_2026-12-24.docx` is older. |
+| `docs/Arsh_Work_Log_2026-12-24.xlsx` | Spreadsheet work log (sheets: Summary, Timeline, Verification, Inspired From Archive, Not Copied, Open Gates, Next Steps). Canonical work log; root `../Arsh_Work_Log_2026-12-24.xlsx` is older. |
+| `docs/Arsh_Work_Log_2026-12-24.docx` | Word version of the work log. Canonical work log; root `../Arsh_Work_Log_2026-12-24.docx` is older. |
 | `docs/phase-1-sqlite-schema-audit.md` | Column-by-column SQLite audit, reconstructed tables, schema v6 invariants, open sign-off. |
 | `docs/phase-2-keepsake.md` | Phase 2 spec: flags, palettes/typography, v2 migration, metadata, shuffle/Play All, Shake, Sleep queue, warm polish, Home style, backup compatibility. |
 | `docs/phase-3-media-vault.md` | Phase 3 V1.2: local media vault under `arsh/kisses`, v3+ schema evolution, ARSHK1 parcel crypto/caps, UI, local/parcel boundary for non-Moment media. |
@@ -386,7 +386,7 @@ Related build knobs:
 | `node_modules/**`, lockfile churn | Use npm; don't hand edit `package-lock.json`. |
 | `../archive/arsh-reference/**` | Read-only reference; never build/edit/copy identity. |
 | `name-change` (repo root) | Untracked local scratch file; intentionally not part of the app. Leave untouched. |
-| `docs/work-log-2026-12-24.md` | Intentionally deleted (replaced by `docs/work.md`); don't restore without being asked. |
+| `docs/work.md`, `docs/work-log-2026-12-24.md` | Intentionally deleted Markdown work logs; work history now lives in the generated `.docx` / `.xlsx` logs. Don't restore without being asked. |
 | `../arsh-release/**` | Build outputs from an earlier tree; regenerate from CI/prebuild before release. |
 | Root `../Arsh_Work_Log_2026-12-24.{docx,xlsx}` | Older duplicates; canonical logs are in `docs/`. |
 
@@ -406,9 +406,9 @@ Related build knobs:
 
 ## 10. Current status snapshot (as of this doc)
 
-- **Branch:** `main`; latest commit at time of writing: `ee443af docs: sync product spec and work logs with current build`; this map doc is new/uncommitted until you commit it.
-- **Mobile tests:** 206/206 in 19 suites. **Worker tests:** 32/32 in 2 files. **Typecheck:** pass (worker + mobile).
+- **Branch:** `main`; latest commit: `4966d1a feat(mobile): polish UI icons and release prep`. Current working tree has uncommitted asset/doc follow-ups (recolored brand PNGs, work-log/map updates).
+- **Mobile tests:** 209/209 in 20 suites. **Worker tests:** 32/32 in 2 files. **Typecheck:** pass (worker + mobile).
 - **Expo resolved config check:** package `com.sathvik.voicejar`, `allowBackup: false`, scheme `arsh`, `recordAudioAndroid: true`, `withSQLiteVecExtension: false`, `withArm64Only` plugin.
-- **Worker dry run:** `wrangler deploy --dry-run` passed on this tree; `expo prebuild --platform android --clean` passed.
+- **Worker dry run:** passed before the latest worker follow-ups; **pending re-run** for the current worker tree. `expo prebuild --platform android --clean` passed.
 - **Feature flag:** `photoInstants: false` until physical device QA sign-off.
 - **Blocked here (no Android SDK/NDK/JDK/device, no live Cloudflare/Supabase accounts):** on-device camera/mic matrix, orientation/EXIF/720p, audio focus, Undo/background behavior, two-phone delivery/delete-for-both/parcels, 16 KB AAB gate, warm UI/haptics, Orb drag/cancel/haptics/Moment launch. See `docs/device-release-gates.md`.

@@ -11,7 +11,7 @@ Arsh is a private two-phone keepsake jar built to the frozen V1 spec (`../arshv1
 - **Delete:** a single **`Delete`** action means **delete for both** (tombstone-synced via `deleted_clip_ids` for Kisses and `deleted_media_ids` for Moments; queued offline and flushed on the next verified reconnect). There is no separate “Remove from my vault” / “Unsend for both” split. The 3 s Undo grace cancels a just-queued send locally before dispatch.
 - **Settings:** compact **`Export / Backup`** row opens a modal with existing `.arshbak` backup/restore, `ARSHK1` parcel export/import, opt-in 90-day reclaim, and Clear Local Jar, plus a monthly backup reminder, password-manager tip, and Android battery optimization tip. **Mix presets** and **Deletion ledger (tombstones)** live tucked inside a collapsed **`Advanced`** card at the bottom of Settings. The **`Home style`** (`Classic` / `Orb`) toggle sits on the first page of Settings (not on Home).
 - **Playback:** **Favorites-first light shuffle** on **`Play All`** — unlocked favorites play first, then non-favorites, lightly shuffled within each group; locked Kisses are excluded. Sleep Audio Queue and Shake-to-Play keep weighted smart shuffle. There is no separate Custom Mix Builder UI.
-- **Theme, icons & polish:** **Sunlit Rose Cream** + bundled **Fraunces** / **Plus Jakarta Sans** are enabled by default, with a Settings toggle back to dark green (preserved when chosen). Custom **Raspberry Rose → Peach Gold** heart-with-voicewave app icons (`assets/*.png` + synced Android `mipmap-*` & `splashscreen_logo.png`, `#FFF8F5` splash/icon background) and `react-native-svg` vector icons (`src/components/Icons.tsx`) replace default Expo and icon-placeholder glyphs. Warm copy/empty states, friendly timestamps, quiet `"Waiting for <Partner>"` sync labels/retry, `Share Invite Link` on Pairing, mic permission `Open Settings` recovery, persisted **Gentle haptics**, Shake-to-Play light haptic + 2.5 s `Playing a favorite kiss` toast, and **Bedside Dim** confined to active Sleep Audio Queue sessions.
+- **Theme, icons & polish:** **Sunlit Rose Cream** + bundled **Fraunces** / **Plus Jakarta Sans** are enabled by default, with a Settings toggle back to dark green (preserved when chosen). Custom **Raspberry Rose** heart-with-voicewave app icons (`assets/*.png` + synced Android `mipmap-*` & `splashscreen_logo.png`, `#FFF8F5` splash/icon background) and `react-native-svg` vector icons (`src/components/Icons.tsx`) replace default Expo and icon-placeholder glyphs. Warm copy/empty states, friendly timestamps, quiet `"Waiting for <Partner>"` sync labels/retry, `Share Invite Link` on Pairing, mic permission `Open Settings` recovery, persisted **Gentle haptics**, Shake-to-Play light haptic + 2.5 s `Playing a favorite kiss` toast, and **Bedside Dim** confined to active Sleep Audio Queue sessions.
 - **Home style:** optional **`Classic`** / **`Orb`** toggle in Settings, persisted in SecureStore. **Orb Home** is a minimalist canvas: pull down (≥64 px) to record/send a Kiss, pull up (≥64 px) to open the Moments camera sheet, spring back to cancel (return inside 24 px cancels a recording), quick tap bounces the Orb and shows the 2.5 s gesture hint. Both styles share Vault/Settings navigation.
 
 ```
@@ -41,7 +41,7 @@ arsh-monorepo/
         │   └── screens/{PairingScreen,HomeScreen,OrbHome,VaultScreen,SettingsScreen,MediaVaultPanel,PhotoInstantSheet}.tsx
         ├── assets/fonts/{fraunces,plus_jakarta_sans}.ttf
         ├── __mocks__/{quick-crypto-node,expo-sqlite,expo-file-system,expo-secure-store,expo-audio,expo-image-manipulator,expo-haptics}.ts
-        └── __tests__/                        # 206 unit/integration tests in 19 suites (Phase 1–3.1 + UI/Orb follow-ups)
+        └── __tests__/                        # 209 unit/integration tests in 20 suites (Phase 1–3.1 + UI/Orb follow-ups)
 ```
 
 ## Commands
@@ -67,7 +67,7 @@ Phase 3.1 reference: `docs/phase-3-1-photo-instants.md` (Moments capture + persi
 
 Codebase map (where every asset, screen, service, config value, test, and doc lives, plus a "what to edit by hand" index): `docs/where-everything-is.md`. The app logo/icon assets live in `apps/mobile/assets/` (`icon.png`, `android-icon-*.png`, `splash-icon.png`) and are wired through `src/branding/brand.config.ts` + `app.config.ts`.
 
-Work log: `docs/work.md` (plus generated `docs/Arsh_Work_Log_2026-12-24.docx` / `.xlsx`).
+Work log: generated `docs/Arsh_Work_Log_2026-12-24.docx` / `.xlsx`.
 
 ## Phase 2 implemented (V1.1, behind `BRAND.features` flags)
 
@@ -85,7 +85,7 @@ Work log: `docs/work.md` (plus generated `docs/Arsh_Work_Log_2026-12-24.docx` / 
 | --- | --- |
 | `apps/worker` vitest (32 tests: A–G, AJ, AK, quotas, alarm chain, TURN minting) | **32/32 pass** |
 | `apps/worker` `tsc --noEmit` | pass |
-| `apps/mobile` jest (206 tests in 19 suites: Phase 1–3.1, Dashboard/Orb, delete-for-both, warm UI, backup/settings, favorites-first Play All) | **206/206 pass** |
+| `apps/mobile` jest (209 tests in 20 suites: Phase 1–3.1, Dashboard/Orb, delete-for-both, warm UI, backup/settings, favorites-first Play All, clip helpers) | **209/209 pass** |
 | `apps/mobile` `tsc --noEmit` | pass |
 | `expo config --type public` | loads branding; `com.sathvik.voicejar`; `arsh` scheme / `arsh://pair`; `allowBackup: false`; `recordAudioAndroid: true`; `withSQLiteVecExtension: false`; `withArm64Only` plugin |
 | `wrangler deploy --dry-run` | **Pending re-run** for the current worker tree (passed before the latest worker follow-ups) |
