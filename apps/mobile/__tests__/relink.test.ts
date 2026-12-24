@@ -352,7 +352,16 @@ describe('AK: interrupted relink registration', () => {
   });
 });
 
-describe('AM: Solo Demo Mode zero network', () => {
+describe('AM: Solo Demo Mode zero network (explicit build flag)', () => {
+  const originalFlag = process.env.EXPO_PUBLIC_ENABLE_SOLO_DEMO;
+  beforeAll(() => {
+    process.env.EXPO_PUBLIC_ENABLE_SOLO_DEMO = 'true';
+  });
+  afterAll(() => {
+    if (originalFlag === undefined) delete process.env.EXPO_PUBLIC_ENABLE_SOLO_DEMO;
+    else process.env.EXPO_PUBLIC_ENABLE_SOLO_DEMO = originalFlag;
+  });
+
   test('record, delete, and local backup work with global fetch forbidden', async () => {
     const phone = await makePhone('DemoPhone', false);
     const { fs } = makeIsolatedFileStore();

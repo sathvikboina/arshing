@@ -19,3 +19,12 @@ export const ICE_SERVERS_FALLBACK = [
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
 ];
+
+/**
+ * Solo Demo Mode is an offline QA / Play-review tool, not a production
+ * pairing bypass. It must be explicitly enabled at build time and is off by
+ * default in release builds.
+ */
+export function isSoloDemoEnabled(): boolean {
+  return process.env.EXPO_PUBLIC_ENABLE_SOLO_DEMO === 'true';
+}

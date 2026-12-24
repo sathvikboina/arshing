@@ -3,6 +3,10 @@
 export const BRAND = {
   displayName: 'Arsh',
   slug: 'arsh',
+  // Frozen for Play uploads. Never derive from displayName; renames must not
+  // change the Android package, deep-link scheme, or backup compatibility.
+  applicationId: 'com.sathvik.voicejar',
+  deepLinkScheme: 'arsh',
   iconPath: './assets/icon.png',
   splashPath: './assets/splash-icon.png',
   splashBg: '#0F1115',

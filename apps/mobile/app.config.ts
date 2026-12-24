@@ -9,12 +9,12 @@ const config: ExpoConfig = {
   version: '0.1.0',
   orientation: 'portrait',
   userInterfaceStyle: 'dark',
-  scheme: ['arsh'], // Permanent legacy deep-link scheme
+  scheme: [BRAND.deepLinkScheme], // Permanent legacy deep-link scheme
   icon: BRAND.iconPath,
   android: {
     // Frozen permanent developer-owned applicationId for Play uploads.
     // Never derive it from displayName/branding (brand renames must be safe).
-    package: 'com.sathvik.voicejar',
+    package: BRAND.applicationId,
     allowBackup: false, // Blocks Google Drive auto-backup
     adaptiveIcon: {
       backgroundColor: BRAND.adaptiveIcon.backgroundColor,

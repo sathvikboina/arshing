@@ -19,6 +19,14 @@ import { ensureDir, DIR_NAMES, type FileStore } from './fs';
 
 export const SCHEMA_VERSION = 1;
 
+export interface SchemaMigration {
+  version: number;
+  sql: string;
+}
+
+/** Ordered, forward-only upgrades applied on top of the base v1 schema. */
+export const MIGRATIONS: readonly SchemaMigration[] = [];
+
 export interface CoupleProfileRow {
   id: number;
   my_name: string;
@@ -36,11 +44,8 @@ export interface CoupleProfileRow {
   paired_at: number;
 }
 
-export const SCHEMA_SQL = `
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-  PRAGMA user_version = 1;
-
+/** Base v1 DDL. Fresh databases run this, then every later migration in order. */
+export const SCHEMA_SQL_V1 = `
   CREATE TABLE IF NOT EXISTS couple_profile (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     my_name TEXT NOT NULL,
@@ -96,8 +101,50 @@ export const SCHEMA_SQL = `
   );
 `;
 
-export async function initSchema(db: SQLite.SQLiteDatabase): Promise<void> {
-  await db.execAsync(SCHEMA_SQL);
+export async function getSchemaVersion(db: SQLite.SQLiteDatabase): Promise<number> {
+  const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  return Number(row?.user_version ?? 0);
+}
+
+/**
+ * Applies the base schema and all forward-only migrations. Fresh installs and
+ * upgraded installs converge on the exact same schema. Refuses to open a
+ * database created by a newer app version instead of silently corrupting it.
+ */
+export async function initSchema(
+  db: SQLite.SQLiteDatabase,
+  migrations: readonly SchemaMigration[] = MIGRATIONS
+): Promise<void> {
+  await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  const existing = await getSchemaVersion(db);
+  if (existing > SCHEMA_VERSION) {
+    throw new Error(`DB_SCHEMA_TOO_NEW:${existing}`);
+  }
+
+  if (existing === 0) {
+    await db.withExclusiveTransactionAsync(async (txn) => {
+      await txn.execAsync(SCHEMA_SQL_V1);
+      await txn.execAsync('PRAGMA user_version = 1');
+    });
+  }
+
+  let version = existing === 0 ? 1 : existing;
+  for (const migration of migrations) {
+    if (migration.version <= version) continue;
+    if (migration.version > SCHEMA_VERSION) {
+      throw new Error(`DB_MIGRATION_TOO_NEW:${migration.version}`);
+    }
+    await db.withExclusiveTransactionAsync(async (txn) => {
+      await txn.execAsync(migration.sql);
+      await txn.execAsync(`PRAGMA user_version = ${migration.version}`);
+    });
+    version = migration.version;
+  }
+
+  const finalVersion = await getSchemaVersion(db);
+  if (finalVersion !== SCHEMA_VERSION) {
+    throw new Error(`DB_SCHEMA_VERSION_MISMATCH:${finalVersion}`);
+  }
 }
 
 // ============================================================================

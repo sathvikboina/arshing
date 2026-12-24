@@ -38,8 +38,10 @@ npm --prefix apps/worker run deploy   # deploy staging (needs Cloudflare login +
 npm --prefix apps/mobile run prebuild # npx expo prebuild --platform android --clean
 ```
 
-Worker secrets for staging: `npx wrangler secret put TURN_KEY_ID`, `TURN_API_TOKEN`, optional `EXPO_ACCESS_TOKEN`.
-Mobile build-time env: `EXPO_PUBLIC_WORKER_URL`, `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY`.
+Worker secrets for staging: `npx wrangler secret put TURN_KEY_ID`, `TURN_API_TOKEN` (Cloudflare Calls ephemeral TURN credentials, 300 s TTL, minted per session behind the fail-closed 20/hr/room quota), optional `EXPO_ACCESS_TOKEN`. Static ExpressTURN `TURN_USERNAME`/`TURN_PASSWORD` secrets are retired.
+Mobile build-time env: `EXPO_PUBLIC_WORKER_URL`, `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY`. Solo Demo Mode is disabled unless a QA/Play-review build explicitly sets `EXPO_PUBLIC_ENABLE_SOLO_DEMO=true`.
+
+Phase 1 references: `docs/phase-1-sqlite-schema-audit.md` (reconstructed SQLite columns and migration guard) and `docs/device-release-gates.md` (what is verified vs. blocked on hardware/accounts).
 
 ## Verified in this environment (executed)
 

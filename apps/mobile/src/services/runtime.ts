@@ -2,7 +2,7 @@
 // SignalingClient + AppState lifecycle. Owned by App.tsx and consumed by the
 // four screens through a tiny observable snapshot.
 import { AppState, type AppStateStatus } from 'react-native';
-import { ICE_SERVERS_FALLBACK } from '../config';
+import { ICE_SERVERS_FALLBACK, isSoloDemoEnabled } from '../config';
 import { createArshbak } from '../backup/arshbak';
 import { Keystore } from '../storage/keystore';
 import {
@@ -171,8 +171,9 @@ export class ArshRuntime {
     await runColdStartRecovery(this.lifecycleDeps);
 
     const profile = await this.db.getCoupleProfile();
-    const demoMode = profile?.is_demo_mode === 1;
-    const verified = profile?.pairing_verification_state === 'verified';
+    const rawDemo = profile?.is_demo_mode === 1;
+    const demoMode = rawDemo && isSoloDemoEnabled();
+    const verified = !rawDemo && profile?.pairing_verification_state === 'verified';
     this.state = {
       ...this.state,
       ready: true,
@@ -204,8 +205,9 @@ export class ArshRuntime {
   async enterApp(): Promise<RuntimeSnapshot> {
     if (!this.initialized) await this.initialize();
     const profile = await this.db.getCoupleProfile();
-    const demoMode = profile?.is_demo_mode === 1;
-    const verified = profile?.pairing_verification_state === 'verified';
+    const rawDemo = profile?.is_demo_mode === 1;
+    const demoMode = rawDemo && isSoloDemoEnabled();
+    const verified = !rawDemo && profile?.pairing_verification_state === 'verified';
     this.emit({
       demoMode,
       verified,

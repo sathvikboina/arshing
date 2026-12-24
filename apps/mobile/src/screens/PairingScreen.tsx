@@ -19,7 +19,7 @@ import * as Linking from 'expo-linking';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import QRCode from 'react-native-qrcode-svg';
 import { BRAND } from '../branding/brand.config';
-import { ICE_SERVERS_FALLBACK } from '../config';
+import { ICE_SERVERS_FALLBACK, isSoloDemoEnabled } from '../config';
 import { STRINGS } from '../i18n/en';
 import {
   PairingApiError,
@@ -246,7 +246,7 @@ export default function PairingScreen({
         const roomId = await Keystore.getRoomId();
         if (!profile || !roomId) return;
         if (profile.is_demo_mode === 1) {
-          setPhase('demo');
+          if (isSoloDemoEnabled()) setPhase('demo');
           return;
         }
         if (profile.pairing_verification_state === 'verified') {
@@ -490,6 +490,7 @@ export default function PairingScreen({
   }, [teardownSession]);
 
   const onSoloDemo = useCallback(async () => {
+    if (!isSoloDemoEnabled()) return;
     await enterSoloDemoMode(myNameRef.current || 'Me');
     setPhase('demo');
   }, []);
@@ -533,9 +534,11 @@ export default function PairingScreen({
               <Pressable style={[styles.button, styles.secondary]} onPress={onScanQr} disabled={busy}>
                 <Text style={styles.buttonText}>{STRINGS.scanQr}</Text>
               </Pressable>
-              <Pressable style={[styles.button, styles.ghost]} onPress={onSoloDemo} disabled={busy}>
-                <Text style={styles.ghostText}>{STRINGS.soloDemo}</Text>
-              </Pressable>
+              {isSoloDemoEnabled() ? (
+                <Pressable style={[styles.button, styles.ghost]} onPress={onSoloDemo} disabled={busy}>
+                  <Text style={styles.ghostText}>{STRINGS.soloDemo}</Text>
+                </Pressable>
+              ) : null}
             </>
           )}
         </SurfaceCard>
@@ -637,7 +640,7 @@ export default function PairingScreen({
         </View>
       )}
 
-      {phase === 'demo' && (
+      {phase === 'demo' && isSoloDemoEnabled() && (
         <View style={styles.section}>
           <Text style={styles.heading}>Solo Demo Mode</Text>
           <Text style={styles.instruction}>

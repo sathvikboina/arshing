@@ -1,7 +1,7 @@
 // Pairing sagas + Worker control-plane client (spec §5, §6, §11).
 // Ordering rule: persist pending saga state in Keystore BEFORE any network call,
 // and never generate a new opId on timeout/retry.
-import { CONFIG } from '../config';
+import { CONFIG, isSoloDemoEnabled } from '../config';
 import {
   applyPartnerSafetyConfirm,
   getCoupleProfile,
@@ -323,6 +323,7 @@ export async function enterSoloDemoMode(
   myName = 'Me',
   dbOverride?: { upsertCoupleProfile: typeof upsertCoupleProfile }
 ): Promise<void> {
+  if (!isSoloDemoEnabled()) throw new Error('SOLO_DEMO_DISABLED');
   const db = dbOverride ?? { upsertCoupleProfile };
   await db.upsertCoupleProfile({
     myName,
