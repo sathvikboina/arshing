@@ -34,6 +34,20 @@ export type TransferState = 'queued' | 'sending' | 'delivered' | 'failed' | 'rec
 export type PairingVerificationState = 'unverified' | 'local_confirmed' | 'verified' | 'mismatch';
 export type RegistrationOpState = 'prepared' | 'registering' | 'registered_local_commit_pending';
 
+/** Phase 2 keepsake tags (local metadata; never part of the V1 wire frame). */
+export const MOOD_TAGS = [
+  'GOODNIGHT',
+  'BIG_KISS',
+  'MISS_YOU',
+  'GIGGLES',
+  'MORNING',
+  'FOREVER',
+] as const;
+export type MoodTag = (typeof MOOD_TAGS)[number];
+
+export const TIME_OF_DAY_TAGS = ['Morning', 'Afternoon', 'Evening', 'Late Night'] as const;
+export type TimeOfDayTag = (typeof TIME_OF_DAY_TAGS)[number];
+
 export type ClipAbortReason = 'APP_BACKGROUNDED' | 'USER_DELETED' | 'CHANNEL_CLOSING';
 export type ManifestAbortReason =
   | 'INVALID_SEQUENCE'
@@ -74,6 +88,10 @@ export interface ClipRow {
   is_favorite: 0 | 1;
   played_count: number;
   last_played_at: number | null;
+  // Phase 2 (schema v2) keepsake metadata.
+  mood_tag: MoodTag;
+  time_of_day_tag: TimeOfDayTag;
+  is_clip_locked: 0 | 1;
 }
 
 export interface PendingRegistration {

@@ -393,3 +393,46 @@ describe('AH: orphaned Vault file recovery', () => {
     expect(await phone.api.markLocalCodesConfirmed()).toBe('local_confirmed');
   });
 });
+
+describe('Phase 2 backup compatibility', () => {
+  test('restores mood/time/lock fields and defaults them for older backups', async () => {
+    const phone = await makePhone('Phone');
+    const { fs } = makeIsolatedFileStore();
+    const newId = randomUuidV4();
+    const newBytes = new Uint8Array([41, 42, 43, 44]);
+    const oldId = randomUuidV4();
+    const oldBytes = new Uint8Array([51, 52, 53, 54]);
+    const backupBytes = createArshbak(
+      payloadFor(
+        [
+          clipMeta(newId, newBytes, {
+            mood_tag: 'GOODNIGHT',
+            time_of_day_tag: 'Late Night',
+            is_clip_locked: 1,
+          }),
+          clipMeta(oldId, oldBytes),
+        ],
+        new Map([
+          [newId, newBytes],
+          [oldId, oldBytes],
+        ])
+      ),
+      PASSWORD,
+      { iterations: 310_000 }
+    );
+
+    await restoreFromArshbak(fs, phone.api, backupBytes, PASSWORD);
+    const fresh = await phone.api.getClipById(newId);
+    expect(fresh).toMatchObject({
+      mood_tag: 'GOODNIGHT',
+      time_of_day_tag: 'Late Night',
+      is_clip_locked: 1,
+    });
+    const legacy = await phone.api.getClipById(oldId);
+    expect(legacy).toMatchObject({
+      mood_tag: 'BIG_KISS',
+      time_of_day_tag: 'Evening',
+      is_clip_locked: 0,
+    });
+  });
+});

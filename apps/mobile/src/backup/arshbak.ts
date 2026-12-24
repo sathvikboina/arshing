@@ -5,7 +5,13 @@
 import QuickCrypto from 'react-native-quick-crypto';
 import { Unzip, UnzipInflate, zipSync } from 'fflate';
 import { isSafeUuidV4 } from '../utils/protocol';
-import { MAX_AUDIO_FILE_BYTES } from '../types/models';
+import {
+  MAX_AUDIO_FILE_BYTES,
+  MOOD_TAGS,
+  TIME_OF_DAY_TAGS,
+  type MoodTag,
+  type TimeOfDayTag,
+} from '../types/models';
 
 const Buf = QuickCrypto.Buffer;
 
@@ -58,6 +64,10 @@ export interface BackupClip {
   is_favorite: 0 | 1;
   played_count: number;
   last_played_at: number | null;
+  /** Phase 2 keep metadata (optional so older backups stay readable). */
+  mood_tag?: MoodTag;
+  time_of_day_tag?: TimeOfDayTag;
+  is_clip_locked?: 0 | 1;
 }
 
 export interface BackupPayload {
@@ -365,6 +375,27 @@ function validateBackupPayloadShape(
       row.played_count < 0
     ) {
       throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_PLAYED_COUNT');
+    }
+    if (
+      row.mood_tag !== undefined &&
+      (typeof row.mood_tag !== 'string' ||
+        !(MOOD_TAGS as readonly string[]).includes(row.mood_tag))
+    ) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_MOOD');
+    }
+    if (
+      row.time_of_day_tag !== undefined &&
+      (typeof row.time_of_day_tag !== 'string' ||
+        !(TIME_OF_DAY_TAGS as readonly string[]).includes(row.time_of_day_tag))
+    ) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_TIME_OF_DAY');
+    }
+    if (
+      row.is_clip_locked !== undefined &&
+      row.is_clip_locked !== 0 &&
+      row.is_clip_locked !== 1
+    ) {
+      throw new ArshbakError('INVALID_HEADER', 'INVALID_CLIP_LOCK');
     }
   }
   for (const t of tombstones) {

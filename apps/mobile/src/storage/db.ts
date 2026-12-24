@@ -1,7 +1,8 @@
 // Local SQLite schema + data access (spec §3.2, §7, §8, §9) — WAL,
-// foreign_keys ON, user_version = 1, 4 tables. couple_profile + clips prefix
-// are verbatim from the spec; the clips tail and tables 3–4 are reconstructed
-// from §7–§9 & §17.1 (the PDF truncates table 2) and marked RECONSTRUCTED.
+// foreign_keys ON, user_version = 2, 5 tables (v1 + Phase 2 keepsake
+// migration). couple_profile + clips prefix are verbatim from the spec; the
+// clips tail and tables 3–4 are reconstructed from §7–§9 & §17.1 (the PDF
+// truncates table 2) and marked RECONSTRUCTED.
 //
 // `createArshDbApi(db)` lets tests open independent real SQLite databases (one
 // per simulated phone) while production uses the singleton `getDbApi()`.
@@ -10,22 +11,93 @@ import type {
   ClipDirection,
   ClipMetaFrame,
   ClipRow,
+  MoodTag,
   PairingVerificationState,
   SharedClipMetadata,
+  TimeOfDayTag,
 } from '../types/models';
 import { MAX_AUDIO_FILE_BYTES, MAX_SEND_ATTEMPTS, RETRY_BACKOFF_MS } from '../types/models';
 import type { BackupClip, BackupPayload } from '../backup/arshbak';
+import {
+  DEFAULT_MOOD_TAG,
+  autoTimeOfDayTag,
+  isMoodTag,
+  normalizeMoodTag,
+  normalizeTimeOfDayTag,
+  timeOfDayFromLegacyContextTag,
+} from '../utils/keepsakeMeta';
 import { ensureDir, DIR_NAMES, type FileStore } from './fs';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export interface SchemaMigration {
   version: number;
   sql: string;
 }
 
-/** Ordered, forward-only upgrades applied on top of the base v1 schema. */
-export const MIGRATIONS: readonly SchemaMigration[] = [];
+/**
+ * Ordered, forward-only upgrades applied on top of the base v1 schema.
+ * v2 adds Phase 2 keepsake metadata columns + mix_presets.
+ */
+export const MIGRATIONS: readonly SchemaMigration[] = [
+  {
+    version: 2,
+    sql: `
+      ALTER TABLE clips ADD COLUMN mood_tag TEXT NOT NULL DEFAULT 'BIG_KISS'
+        CHECK (mood_tag IN ('GOODNIGHT', 'BIG_KISS', 'MISS_YOU', 'GIGGLES', 'MORNING', 'FOREVER'));
+      ALTER TABLE clips ADD COLUMN time_of_day_tag TEXT NOT NULL DEFAULT 'Morning'
+        CHECK (time_of_day_tag IN ('Morning', 'Afternoon', 'Evening', 'Late Night'));
+      ALTER TABLE clips ADD COLUMN is_clip_locked INTEGER NOT NULL DEFAULT 0
+        CHECK (is_clip_locked IN (0, 1));
+
+      -- Phase 2 mix presets (ported from MixPresetEntity.kt):
+      CREATE TABLE IF NOT EXISTS mix_presets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 64),
+        include_voice INTEGER NOT NULL DEFAULT 1 CHECK (include_voice IN (0, 1)),
+        include_video INTEGER NOT NULL DEFAULT 0 CHECK (include_video IN (0, 1)),
+        include_photo INTEGER NOT NULL DEFAULT 0 CHECK (include_photo IN (0, 1)),
+        favorites_only INTEGER NOT NULL DEFAULT 0 CHECK (favorites_only IN (0, 1)),
+        partner_only INTEGER NOT NULL DEFAULT 0 CHECK (partner_only IN (0, 1)),
+        mood_filter_csv TEXT NOT NULL DEFAULT '' CHECK (length(mood_filter_csv) <= 128),
+        shuffle INTEGER NOT NULL DEFAULT 1 CHECK (shuffle IN (0, 1)),
+        photo_duration_sec INTEGER NOT NULL DEFAULT 5
+          CHECK (photo_duration_sec BETWEEN 1 AND 30),
+        audio_pause_sec INTEGER NOT NULL DEFAULT 2 CHECK (audio_pause_sec BETWEEN 1 AND 30),
+        created_at_ms INTEGER NOT NULL
+      );
+    `,
+  },
+];
+
+export interface MixPresetRow {
+  id: number;
+  title: string;
+  include_voice: 0 | 1;
+  include_video: 0 | 1;
+  include_photo: 0 | 1;
+  favorites_only: 0 | 1;
+  partner_only: 0 | 1;
+  mood_filter_csv: string;
+  shuffle: 0 | 1;
+  photo_duration_sec: number;
+  audio_pause_sec: number;
+  created_at_ms: number;
+}
+
+export interface CreateMixPresetInput {
+  title: string;
+  includeVoice?: boolean;
+  includeVideo?: boolean;
+  includePhoto?: boolean;
+  favoritesOnly?: boolean;
+  partnerOnly?: boolean;
+  moodFilters?: MoodTag[];
+  shuffle?: boolean;
+  photoDurationSec?: number;
+  audioPauseSec?: number;
+  createdAtMs?: number;
+}
 
 export interface CoupleProfileRow {
   id: number;
@@ -166,6 +238,8 @@ export interface InsertRecordedClipInput {
   contextTag: string;
   memoryNote: string | null;
   createdAt: number;
+  moodTag?: MoodTag;
+  timeOfDayTag?: TimeOfDayTag;
 }
 
 export interface ArshDbApi {
@@ -225,6 +299,13 @@ export interface ArshDbApi {
   setFavorite(id: string, favorite: boolean): Promise<void>;
   recordPlayed(id: string, now: number): Promise<void>;
   retryClipManually(id: string): Promise<void>;
+  // Phase 2 keepsake metadata (personal, never bumps manifest_gen)
+  setMoodTag(id: string, moodTag: MoodTag): Promise<void>;
+  setTimeOfDayTag(id: string, timeOfDayTag: TimeOfDayTag): Promise<void>;
+  setClipLocked(id: string, locked: boolean): Promise<void>;
+  getMixPresets(): Promise<MixPresetRow[]>;
+  createMixPreset(input: CreateMixPresetInput): Promise<MixPresetRow>;
+  deleteMixPreset(id: number): Promise<void>;
 
   // manifest
   readManifestSnapshot(): Promise<{ manifestGen: number; clips: ClipRow[] }>;
@@ -264,6 +345,10 @@ export interface ArshDbApi {
 
 export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDbApi> {
   await initSchema(db);
+
+  function timeOfDayForContext(contextTag: string, createdAt: number): TimeOfDayTag {
+    return timeOfDayFromLegacyContextTag(contextTag) ?? autoTimeOfDayTag(createdAt);
+  }
 
   const getCoupleProfile = () =>
     db.getFirstAsync<CoupleProfileRow>('SELECT * FROM couple_profile WHERE id = 1');
@@ -565,8 +650,9 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
                id, direction, audio_state, local_uri, file_size_bytes, duration_ms,
                checksum_sha256, context_tag, memory_note, transfer_state,
                attempt_count, next_retry_at, last_error, created_at,
-               delivered_at, received_at, is_favorite, played_count, last_played_at
-             ) VALUES (?, ?, 'present', ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, 0, 0, NULL)`,
+               delivered_at, received_at, is_favorite, played_count, last_played_at,
+               mood_tag, time_of_day_tag, is_clip_locked
+             ) VALUES (?, ?, 'present', ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, 0, 0, NULL, ?, ?, 0)`,
             meta.id,
             expectedLocalDirection,
             localUri,
@@ -578,7 +664,9 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
             isSent ? 'delivered' : 'received',
             meta.createdAt,
             isSent ? receivedAt : null,
-            isSent ? null : receivedAt
+            isSent ? null : receivedAt,
+            DEFAULT_MOOD_TAG,
+            timeOfDayForContext(meta.contextTag, meta.createdAt)
           );
         }
         await txn.runAsync('UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1');
@@ -600,14 +688,20 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
     },
 
     async insertRecordedClip(input) {
+      const moodTag = normalizeMoodTag(input.moodTag);
+      const timeOfDayTag = normalizeTimeOfDayTag(
+        input.timeOfDayTag ?? timeOfDayForContext(input.contextTag, input.createdAt),
+        input.createdAt
+      );
       await db.withExclusiveTransactionAsync(async (txn) => {
         await txn.runAsync(
           `INSERT INTO clips (
              id, direction, audio_state, local_uri, file_size_bytes, duration_ms,
              checksum_sha256, context_tag, memory_note, transfer_state,
              attempt_count, next_retry_at, last_error, created_at,
-             delivered_at, received_at, is_favorite, played_count, last_played_at
-           ) VALUES (?, 'sent', 'present', ?, ?, ?, ?, ?, ?, 'queued', 0, NULL, NULL, ?, NULL, NULL, 0, 0, NULL)`,
+             delivered_at, received_at, is_favorite, played_count, last_played_at,
+             mood_tag, time_of_day_tag, is_clip_locked
+           ) VALUES (?, 'sent', 'present', ?, ?, ?, ?, ?, ?, 'queued', 0, NULL, NULL, ?, NULL, NULL, 0, 0, NULL, ?, ?, 0)`,
           input.id,
           `arsh/vault/${input.id}.m4a`,
           input.fileSizeBytes,
@@ -615,7 +709,9 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
           input.checksumSha256,
           input.contextTag,
           input.memoryNote,
-          input.createdAt
+          input.createdAt,
+          moodTag,
+          timeOfDayTag
         );
         await txn.runAsync('UPDATE couple_profile SET manifest_gen = manifest_gen + 1 WHERE id = 1');
       });
@@ -641,6 +737,74 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
          WHERE id = ? AND direction = 'sent' AND audio_state = 'present' AND transfer_state = 'failed'`,
         id
       );
+    },
+
+    // ---------- Phase 2 keepsake metadata ----------
+    async setMoodTag(id, moodTag) {
+      await db.runAsync(
+        'UPDATE clips SET mood_tag = ? WHERE id = ?',
+        normalizeMoodTag(moodTag),
+        id
+      );
+    },
+
+    async setTimeOfDayTag(id, timeOfDayTag) {
+      await db.runAsync(
+        'UPDATE clips SET time_of_day_tag = ?, context_tag = ? WHERE id = ?',
+        normalizeTimeOfDayTag(timeOfDayTag),
+        normalizeTimeOfDayTag(timeOfDayTag),
+        id
+      );
+    },
+
+    async setClipLocked(id, locked) {
+      await db.runAsync(
+        'UPDATE clips SET is_clip_locked = ? WHERE id = ?',
+        locked ? 1 : 0,
+        id
+      );
+    },
+
+    async getMixPresets() {
+      return db.getAllAsync<MixPresetRow>(
+        'SELECT * FROM mix_presets ORDER BY created_at_ms ASC, id ASC'
+      );
+    },
+
+    async createMixPreset(input) {
+      const title = input.title.replace(/\s+/g, ' ').trim().slice(0, 64);
+      if (!title) throw new Error('INVALID_PRESET_TITLE');
+      const moodFilters = (input.moodFilters ?? []).filter(isMoodTag);
+      const moodCsv = moodFilters.join(',').slice(0, 128);
+      const photoDuration = Math.min(30, Math.max(1, Math.trunc(input.photoDurationSec ?? 5)));
+      const audioPause = Math.min(30, Math.max(1, Math.trunc(input.audioPauseSec ?? 2)));
+      const createdAt = input.createdAtMs ?? Date.now();
+      await db.runAsync(
+        `INSERT INTO mix_presets (
+           title, include_voice, include_video, include_photo, favorites_only, partner_only,
+           mood_filter_csv, shuffle, photo_duration_sec, audio_pause_sec, created_at_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        title,
+        input.includeVoice === false ? 0 : 1,
+        input.includeVideo ? 1 : 0,
+        input.includePhoto ? 1 : 0,
+        input.favoritesOnly ? 1 : 0,
+        input.partnerOnly ? 1 : 0,
+        moodCsv,
+        input.shuffle === false ? 0 : 1,
+        photoDuration,
+        audioPause,
+        createdAt
+      );
+      const row = await db.getFirstAsync<MixPresetRow>(
+        'SELECT * FROM mix_presets WHERE id = last_insert_rowid()'
+      );
+      if (!row) throw new Error('PRESET_INSERT_FAILED');
+      return row;
+    },
+
+    async deleteMixPreset(id) {
+      await db.runAsync('DELETE FROM mix_presets WHERE id = ?', id);
     },
 
     // ---------- manifest ----------
@@ -688,8 +852,9 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
                  id, direction, audio_state, local_uri, file_size_bytes, duration_ms,
                  checksum_sha256, context_tag, memory_note, transfer_state,
                  attempt_count, next_retry_at, last_error, created_at,
-                 delivered_at, received_at, is_favorite, played_count, last_played_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, 0, 0, NULL)`,
+                 delivered_at, received_at, is_favorite, played_count, last_played_at,
+                 mood_tag, time_of_day_tag, is_clip_locked
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, 0, 0, NULL, ?, ?, 0)`,
               e.id,
               localDir,
               relinked ? 'present' : 'missing',
@@ -702,7 +867,9 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
               localDir === 'sent' ? 'delivered' : 'received',
               e.createdAt,
               e.deliveredAt,
-              e.receivedAt
+              e.receivedAt,
+              DEFAULT_MOOD_TAG,
+              timeOfDayForContext(e.contextTag, e.createdAt)
             );
             bumped = true;
             if (!relinked && e.peerHasPlayableAudio) wantMissingIds.push(e.id);
@@ -899,6 +1066,9 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
           is_favorite: row.is_favorite,
           played_count: row.played_count,
           last_played_at: row.last_played_at,
+          mood_tag: normalizeMoodTag(row.mood_tag),
+          time_of_day_tag: normalizeTimeOfDayTag(row.time_of_day_tag, row.created_at),
+          is_clip_locked: row.is_clip_locked ? 1 : 0,
         });
       }
       const tombstones = await db.getAllAsync<{ id: string; deleted_at: number }>(
@@ -970,13 +1140,19 @@ export async function insertOrIgnoreClips(
     const localUri = audioState === 'present' ? `arsh/vault/${id}.m4a` : null;
     const transferState =
       c.direction === 'received' ? 'received' : c.delivered_at !== null ? 'delivered' : 'queued';
+    const moodTag = normalizeMoodTag(c.mood_tag);
+    const timeOfDayTag = normalizeTimeOfDayTag(
+      c.time_of_day_tag ?? timeOfDayFromLegacyContextTag(c.context_tag),
+      c.created_at
+    );
     await txn.runAsync(
       `INSERT OR IGNORE INTO clips (
          id, direction, audio_state, local_uri, file_size_bytes, duration_ms,
          checksum_sha256, context_tag, memory_note, transfer_state,
          attempt_count, next_retry_at, last_error, created_at,
-         delivered_at, received_at, is_favorite, played_count, last_played_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+         delivered_at, received_at, is_favorite, played_count, last_played_at,
+         mood_tag, time_of_day_tag, is_clip_locked
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       c.direction,
       audioState,
@@ -992,7 +1168,10 @@ export async function insertOrIgnoreClips(
       c.received_at,
       c.is_favorite ? 1 : 0,
       c.played_count,
-      c.last_played_at
+      c.last_played_at,
+      moodTag,
+      timeOfDayTag,
+      c.is_clip_locked ? 1 : 0
     );
   }
 }
