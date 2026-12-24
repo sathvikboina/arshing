@@ -50,6 +50,8 @@ Phase 2 reference: `docs/phase-2-keepsake.md` (feature flags, Sunlit Rose Cream/
 
 Phase 3 V1.2 reference: `docs/phase-3-media-vault.md` (local photo/video vault under `arsh/kisses`, SQLite v3 `media_items`, hardened ARSHK1 `.arsh` parcels, strict path/extension/size caps, rollback, and local-only sync boundary).
 
+Daily work log: `docs/work-log-2026-12-24.md` (all commits, verification results, and open gates for 2026-12-24).
+
 ## Phase 2 implemented (V1.1, behind `BRAND.features` flags)
 
 - **Optional palettes/fonts:** Sunlit Rose Cream (`#FFF8F5`, `#FFFFFF`, `#E05A7A`, `#F4A27E`, `#E5B254`, `#3B2329`, `#7D5B63`) and Bedside Dim (`#2D1C22`/`#F2B880`), plus bundled Fraunces + Plus Jakarta Sans. Dark green remains the default unless toggled in Settings.
