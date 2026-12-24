@@ -17,6 +17,8 @@ Status legend: **Blocked here** = cannot be executed in the Linux CI/agent envir
 | SQLite schema audit / migration guard | **Verified locally** (owner sign-off open) | `docs/phase-1-sqlite-schema-audit.md`, `apps/mobile/__tests__/db.test.ts` |
 | Phase 2 keepsake logic (metadata, v1→v2 migration, shuffle, shake gate, sleep queue, prefs, backup compat) | **Verified locally** | `apps/mobile/__tests__/phase2.test.ts`, `db.test.ts`, `restore.test.ts` |
 | Phase 2 on-device QA (accelerometer shake threshold/cooldown, background exclusion, app-lock pause, font rendering in release, Sleep Audio Queue audio focus/fade, palette + Bedside Dim contrast, v1→v2 upgrade with user data) | **Blocked here** | Physical Android device pass on release-like build |
+| Phase 3 V1.2 logic (media path confinement, ARSHK1 parcel crypto/KDF/AAD, ZIP allowlist/bomb caps, SQLite v3 migration + constraints, two-phone parcel round-trips, partial-import rollback) | **Verified locally** | `apps/mobile/__tests__/phase3.test.ts`, `db.test.ts` |
+| Phase 3 V1.2 on-device QA (system file picker/SAF folder export/video preview, real v2→v3 upgrade, 600k PBKDF2 parcel timing, near-cap media files, two-phone parcel transfer) | **Blocked here** | Physical Android device pass after Phase 1+2 QA; keep V1.2 gated until signed off |
 
 ## Notes
 

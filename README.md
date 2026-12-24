@@ -48,6 +48,8 @@ Phase 1 references: `docs/phase-1-sqlite-schema-audit.md` (reconstructed SQLite 
 
 Phase 2 reference: `docs/phase-2-keepsake.md` (feature flags, Sunlit Rose Cream/Bedside Dim palettes, SQLite v2 migration + `mix_presets`, mood/time tags, weighted smart shuffle, foreground-only Shake-to-Play, Sleep Audio Queue with pause gap/timer/30s fade, and backup compatibility).
 
+Phase 3 V1.2 reference: `docs/phase-3-media-vault.md` (local photo/video vault under `arsh/kisses`, SQLite v3 `media_items`, hardened ARSHK1 `.arsh` parcels, strict path/extension/size caps, rollback, and local-only sync boundary).
+
 ## Phase 2 implemented (V1.1, behind `BRAND.features` flags)
 
 - **Optional palettes/fonts:** Sunlit Rose Cream (`#FFF8F5`, `#FFFFFF`, `#E05A7A`, `#F4A27E`, `#E5B254`, `#3B2329`, `#7D5B63`) and Bedside Dim (`#2D1C22`/`#F2B880`), plus bundled Fraunces + Plus Jakarta Sans. Dark green remains the default unless toggled in Settings.
@@ -64,7 +66,7 @@ Phase 2 reference: `docs/phase-2-keepsake.md` (feature flags, Sunlit Rose Cream/
 | `apps/worker` vitest (32 tests: A–G, AJ, AK, quotas, alarm chain, TURN minting) | **32/32 pass** |
 | `apps/worker` `tsc --noEmit` | pass |
 | `wrangler deploy --dry-run` | bundles OK; DO + 2 rate-limit + vars bindings resolve |
-| `apps/mobile` jest (131 tests in 13 suites: Phase 1 + Phase 2 + Phase 3 arshbak AB–AE, restore AF–AH, relink AI–AK/AM) | **131/131 pass** |
+| `apps/mobile` jest (151 tests in 14 suites: Phase 1 + Phase 2 + Phase 3 arshbak AB–AE, restore AF–AH, relink AI–AK/AM, V1.2 media/parcel) | **151/151 pass** |
 | `apps/mobile` `tsc --noEmit` | pass |
 | `expo config --type public` | loads branding; `allowBackup: false`; `arsh` scheme; `com.sathvik.voicejar` |
 | `expo prebuild --platform android --clean` | succeeds; generated `AndroidManifest.xml` has `android:allowBackup="false"` and both `arsh://` intent filters |
@@ -103,7 +105,17 @@ Phase 2 reference: `docs/phase-2-keepsake.md` (feature flags, Sunlit Rose Cream/
 - **Relink saga:** persists chunked `arsh_pending_relink` before network calls, reuses immutable `oldRevokeOpId`/`newRegisterOpId` across retries, commits new Keystore/profile (`pairing_version + 1`, `unverified`, Vault untouched), clears saga, and returns a fresh 15-minute QR payload.
 - **Settings screen + runtime actions:** backup/restore, reclaim, Clear Local Jar, relink, tombstone diagnostics, privacy link.
 
+## Phase 3 V1.2 — local media vault + keepsake parcels (optional, feature-flagged)
+
+Implemented behind `BRAND.features.mediaVault = true` in `src/branding/brand.config.ts`, without changing V1 wire protocol, `manifest_gen` sync, frozen identity, or ARSH1 `.arshbak` defaults.
+
+- **Local-only photo/video vault:** allowlisted `jpg`/`jpeg` (normalized to `jpg`), `png`, `webp`, `mp4`, `webm` stored strictly under app-private `arsh/kisses/kiss_<uuidv4>.<ext>` with magic-byte sniffing, declared-type agreement, 50 MiB per-file / 250 MiB parcel caps, SHA-256 checksums, and no auto-sync. Media is intentionally outside WebRTC/DO manifest sync and outside `.arshbak` audio backups.
+- **SQLite v3:** `media_items` table (CHECK constraints, UUID-keyed file names, metadata fields, favorite/lock) with append-only v3 migration; v1/v2/legacy databases converge to version 3. Import rollback and `clearLocalJar` keep files/rows consistent.
+- **ARSHK1 `.arsh` parcel:** header `[ARSHK1][len][JSON]` authenticated as AES-256-GCM AAD; PBKDF2-HMAC-SHA256 default 600k (accepted 310k–2M); minimum 10-char password; allowlisted ZIP entries (`manifest.json` + `kisses/kiss_<uuid>.<ext>`), traversal/symlink/duplicate/unreferenced-entry rejection, 500-entry / 2 MiB manifest / 50 MiB file / 250 MiB total caps, and free-disk reserve.
+- **UI:** Vault gains a "Photos & videos" section (import, preview, note/mood/time/favorite/lock editing, delete, seal single kiss or full vault, open parcel with 10+ char passphrase). Duplicate media UUIDs and identical presets are skipped on re-open.
+
 ## Next (device / release gates)
 
 - Device verification of hardware-only tests I, J, K, real W/X, Test H, AL, staging deploy + TURN, release AAB 16 KB gate (pin JDK 17/21; verify `expo-sqlite` `vec.so` alignment), and PBKDF2 600k timing benchmark.
-- Run Phase 2 on-device QA (shake sensor, Sleep Audio Queue, fonts, palettes, real v1→v2 migration), then upload signed `.aab` to Play Console Closed Testing with the frozen identity. Phase 3 media vault starts only after Phase 1 + Phase 2 on-device QA passes.
+- Run Phase 2 on-device QA (shake sensor, Sleep Audio Queue, fonts, palettes, real v1→v2 migration), then upload signed `.aab` to Play Console Closed Testing with the frozen identity.
+- Run Phase 3 V1.2 on-device QA (system file picker/folder export/preview, SAF writes, real v2→v3 upgrade, 600k PBKDF2 parcel timing, large-file caps, and two-phone full/single parcel transfer) before enabling V1.2 for users; Phase 3 remains optional and gated on Phase 1 + Phase 2 on-device QA.

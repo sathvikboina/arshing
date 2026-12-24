@@ -367,6 +367,7 @@ describe('Phase 2 theme, fonts and playback controller integration', () => {
       keepsakeV11: true,
       sunlitRoseCreamTheme: true,
       customFonts: true,
+      mediaVault: true,
     });
   });
 

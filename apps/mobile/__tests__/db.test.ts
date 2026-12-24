@@ -53,6 +53,22 @@ const EXPECTED_SCHEMA: Record<string, string[]> = {
     'is_clip_locked',
   ],
   deleted_clip_ids: ['id', 'deleted_at'],
+  media_items: [
+    'id',
+    'media_type',
+    'direction',
+    'file_name',
+    'file_size_bytes',
+    'checksum_sha256',
+    'duration_ms',
+    'note',
+    'mood_tag',
+    'time_of_day_tag',
+    'is_favorite',
+    'is_clip_locked',
+    'created_at_ms',
+    'imported_at_ms',
+  ],
   mix_presets: [
     'id',
     'title',
@@ -110,7 +126,7 @@ function validClip(id = randomUuidV4(), overrides: Record<string, unknown> = {})
   };
 }
 
-describe('SQLite schema audit (v2)', () => {
+describe('SQLite schema audit (v3)', () => {
   test('fresh database converges to the audited schema and pragma state', async () => {
     const raw = await openDatabaseAsync(':memory:');
     await initSchema(raw as never);
@@ -278,14 +294,14 @@ describe('Phase 2 schema v1 -> v2 migration + keepsake metadata', () => {
     await initSchema(raw as never);
     expect(await getSchemaVersion(raw as never)).toBe(SCHEMA_VERSION);
     expect(await columnNames(raw, 'clips')).toEqual(EXPECTED_SCHEMA.clips);
-    expect(MIGRATIONS.map((m) => m.version)).toEqual([2]);
+    expect(MIGRATIONS.map((m) => m.version)).toEqual([2, 3]);
   });
 
   test('migration is idempotent after re-open', async () => {
     const raw = await openDatabaseAsync(':memory:');
     await initSchema(raw as never);
     await initSchema(raw as never);
-    expect(await getSchemaVersion(raw as never)).toBe(2);
+    expect(await getSchemaVersion(raw as never)).toBe(SCHEMA_VERSION);
   });
 
   test('mood, time-of-day and clip lock personal metadata persist and validate', async () => {
@@ -355,5 +371,112 @@ describe('Phase 2 schema v1 -> v2 migration + keepsake metadata', () => {
     ).rejects.toThrow();
     await api.deleteMixPreset(preset.id);
     expect(await api.getMixPresets()).toHaveLength(0);
+  });
+});
+
+describe('Phase 3 schema v2 -> v3 migration + media_items constraints', () => {
+  test('upgrades a populated v2 database in place and preserves clips/presets', async () => {
+    const raw = await openDatabaseAsync(':memory:');
+    await raw.execAsync(SCHEMA_SQL_V1);
+    await raw.execAsync('PRAGMA user_version = 1');
+    await raw.execAsync(MIGRATIONS.find((m) => m.version === 2)!.sql);
+    await raw.execAsync('PRAGMA user_version = 2');
+    await raw.runAsync(
+      `INSERT INTO couple_profile (id, my_name, partner_name, paired_at) VALUES (1, 'A', 'B', 1)`
+    );
+    await raw.runAsync(
+      `INSERT INTO mix_presets (title, mood_filter_csv, created_at_ms) VALUES ('Night', 'GOODNIGHT', 7)`
+    );
+    expect(await getSchemaVersion(raw as never)).toBe(2);
+
+    await initSchema(raw as never);
+    expect(await getSchemaVersion(raw as never)).toBe(SCHEMA_VERSION);
+    expect(await columnNames(raw, 'media_items')).toEqual(EXPECTED_SCHEMA.media_items);
+    const preset = await raw.getFirstAsync<{ title: string; mood_filter_csv: string }>(
+      'SELECT title, mood_filter_csv FROM mix_presets'
+    );
+    expect(preset).toEqual({ title: 'Night', mood_filter_csv: 'GOODNIGHT' });
+    expect(await raw.getFirstAsync<{ my_name: string }>('SELECT my_name FROM couple_profile')).toEqual({
+      my_name: 'A',
+    });
+  });
+
+  test('media_items CHECK constraints reject invalid rows and accept bounds', async () => {
+    const raw = await openDatabaseAsync(':memory:');
+    await initSchema(raw as never);
+    const row = (id: string) => ({
+      id,
+      media_type: 'photo',
+      direction: 'sent',
+      file_name: `kiss_${id}.jpg`,
+      file_size_bytes: 1024,
+      checksum_sha256: 'e'.repeat(64),
+      duration_ms: 0,
+      note: '',
+      mood_tag: 'BIG_KISS',
+      time_of_day_tag: 'Morning',
+      is_favorite: 0,
+      is_clip_locked: 0,
+      created_at_ms: 1_700_000_000_000,
+      imported_at_ms: 1_700_000_000_000,
+    });
+    const insert = async (r: Record<string, unknown>) => {
+      const keys = Object.keys(r);
+      await raw.runAsync(
+        `INSERT INTO media_items (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`,
+        ...keys.map((k) => r[k])
+      );
+    };
+    const reject = async (overrides: Record<string, unknown>) => {
+      const id = randomUuidV4();
+      const r = row(id);
+      for (const [k, v] of Object.entries(overrides)) {
+        (r as Record<string, unknown>)[k] =
+          k === 'file_name' && typeof v === 'string' && v.includes('{id}')
+            ? v.replace('{id}', id)
+            : v;
+      }
+      await expect(insert(r)).rejects.toThrow();
+    };
+
+    await reject({ media_type: 'audio' });
+    await reject({ direction: 'sideways' });
+    await reject({ file_name: 'x' });
+    await reject({ file_size_bytes: 0 });
+    await reject({ file_size_bytes: 52_428_801 });
+    await reject({ checksum_sha256: 'short' });
+    await reject({ duration_ms: -1 });
+    await reject({ duration_ms: 3_600_001 });
+    await reject({ note: 'x'.repeat(121) });
+    await reject({ mood_tag: 'INVALID' });
+    await reject({ time_of_day_tag: 'Night' });
+    await reject({ is_favorite: 2 });
+    await reject({ is_clip_locked: 2 });
+
+    const id = randomUuidV4();
+    await insert({
+      ...row(id),
+      file_size_bytes: 52_428_800,
+      duration_ms: 3_600_000,
+      note: 'n'.repeat(120),
+      mood_tag: 'FOREVER',
+      time_of_day_tag: 'Late Night',
+      is_favorite: 1,
+      is_clip_locked: 1,
+    });
+    const stored = await raw.getFirstAsync<Record<string, unknown>>(
+      'SELECT * FROM media_items WHERE id = ?',
+      id
+    );
+    expect(stored).toMatchObject({
+      file_size_bytes: 52_428_800,
+      duration_ms: 3_600_000,
+      mood_tag: 'FOREVER',
+      is_favorite: 1,
+      is_clip_locked: 1,
+    });
+    // UNIQUE file_name constraint.
+    const id2 = randomUuidV4();
+    await expect(insert({ ...row(id2), file_name: `kiss_${id}.jpg` })).rejects.toThrow();
   });
 });

@@ -64,7 +64,7 @@ export function makeIsolatedFileStore(initialFreeBytes = Number.MAX_SAFE_INTEGER
 } {
   const rootDir = nodeFs.mkdtempSync(nodePath.join('/tmp/opencode', 'arsh-iso-'));
   let freeBytes = initialFreeBytes;
-  const dirNames = ['vault', 'tmp/transfers', 'restore_staging', 'quarantine'] as const;
+  const dirNames = ['vault', 'kisses', 'tmp/transfers', 'restore_staging', 'quarantine'] as const;
   const dirPath = (dir: string) => nodePath.join(rootDir, 'arsh', ...dir.split('/'));
   const filePath = (dir: string, name: string) => nodePath.join(dirPath(dir), name);
   for (const d of dirNames) nodeFs.mkdirSync(dirPath(d), { recursive: true });

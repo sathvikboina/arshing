@@ -1,6 +1,6 @@
 # Phase 2 — keepsake UX & comfort playback (V1.1)
 
-Status: **implemented locally behind feature flags (2026-12-24)**. On-device QA (see `device-release-gates.md`) is still pending; Phase 3 media-vault work must not start until Phase 1 + Phase 2 pass on-device QA.
+Status: **implemented locally behind feature flags (2026-12-24)**. On-device QA (see `device-release-gates.md`) is still pending; Phase 3 V1.2 media-vault code now exists behind `BRAND.features.mediaVault` (`docs/phase-3-media-vault.md`) but must not be enabled/released until Phase 1 + Phase 2 pass on-device QA.
 
 All Phase 2 behavior is read-only ported from the archived prototype (`../archive/arsh-reference/`). The canonical app remains `arsh-monorepo/apps/mobile`; V1 crypto/identity/sync defaults are unchanged (wire protocol, `ARSH1` `.arshbak`, `com.sathvik.voicejar`, `arsh://pair`, solo-demo gate).
 
