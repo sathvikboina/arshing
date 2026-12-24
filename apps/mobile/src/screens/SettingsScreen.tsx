@@ -355,6 +355,33 @@ export default function SettingsScreen({
       {BRAND.features.keepsakeV11 && (
         <SurfaceCard style={styles.card}>
           <Text style={styles.cardTitle}>Keepsake playback</Text>
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Home style</Text>
+            <View style={styles.segmented} accessibilityRole="tablist">
+              {(
+                [
+                  ['classic', 'Classic'],
+                  ['orb', 'Orb'],
+                ] as const
+              ).map(([value, label]) => {
+                const active = prefs.homeStyle === value;
+                return (
+                  <Pressable
+                    key={value}
+                    style={[styles.segment, active && styles.segmentActive]}
+                    onPress={() => void updatePrefs({ homeStyle: value })}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={`Home style ${label}`}
+                  >
+                    <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
           {BRAND.features.sunlitRoseCreamTheme && (
             <View style={styles.row}>
               <Text style={styles.rowLabel}>Palette</Text>
@@ -857,4 +884,26 @@ const makeStyles = (colors: Palette, headingFont?: string, bodyFont?: string) =>
       gap: 12,
     },
     modalClose: { paddingVertical: 8, paddingHorizontal: 14 },
+    segmented: {
+      flexDirection: 'row',
+      backgroundColor: colors.surfaceRaised,
+      borderRadius: radii.pill,
+      padding: 3,
+      gap: 3,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    segment: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: radii.pill,
+    },
+    segmentActive: { backgroundColor: colors.accent },
+    segmentText: {
+      color: colors.textSecondary,
+      fontSize: 12,
+      fontWeight: '600',
+      ...(bodyFont ? { fontFamily: bodyFont } : {}),
+    },
+    segmentTextActive: { color: colors.onAccent },
   });

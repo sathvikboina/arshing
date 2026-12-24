@@ -329,6 +329,7 @@ describe('Phase 2 playback preferences', () => {
       bedsideDim: true,
       cameraMuted: false,
       hapticsEnabled: true,
+      homeStyle: 'classic',
     });
     // Warm Sunlit Rose Cream is the fallback default while explicit dark-green
     // selection from Settings remains intact.

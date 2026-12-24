@@ -15,6 +15,8 @@ export interface ShakeContext {
   isAppLocked: boolean;
   /** True while the Moments camera sheet is open (always excluded). */
   isCameraOpen?: boolean;
+  /** True while the Orb is being dragged or a Kiss is recording. */
+  isOrbBusy?: boolean;
 }
 
 export interface ShakeGateOptions {
@@ -52,7 +54,8 @@ export function createShakeToPlayGate(options: ShakeGateOptions = {}): ShakeGate
         !context.enabled ||
         !context.isForeground ||
         context.isAppLocked ||
-        context.isCameraOpen
+        context.isCameraOpen ||
+        context.isOrbBusy
       ) {
         return false;
       }

@@ -7,6 +7,7 @@ import { SLEEP_TIMER_OPTIONS_MIN } from './sleepQueue';
 export const PREFS_KEY = 'arsh_playback_prefs_v1';
 
 export type ThemeMode = 'darkGreen' | 'sunlitRoseCream';
+export type HomeStyle = 'classic' | 'orb';
 
 export interface AppPreferences {
   themeMode: ThemeMode;
@@ -20,6 +21,8 @@ export interface AppPreferences {
   cameraMuted: boolean;
   /** Warm haptics toggle (default on). */
   hapticsEnabled: boolean;
+  /** Optional minimalist Orb Home canvas (default classic dashboard). */
+  homeStyle: HomeStyle;
 }
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
@@ -34,6 +37,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   bedsideDim: false,
   cameraMuted: false,
   hapticsEnabled: true,
+  homeStyle: 'classic',
 };
 
 export function normalizePreferences(raw: unknown): AppPreferences {
@@ -73,6 +77,7 @@ export function normalizePreferences(raw: unknown): AppPreferences {
       typeof o.hapticsEnabled === 'boolean'
         ? o.hapticsEnabled
         : DEFAULT_PREFERENCES.hapticsEnabled,
+    homeStyle: o.homeStyle === 'orb' ? 'orb' : 'classic',
   };
 }
 

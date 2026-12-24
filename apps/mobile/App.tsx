@@ -83,7 +83,7 @@ function AppShell({
       {boot === 'main' && (
         <View style={styles.main}>
           <View style={styles.content}>
-            {tab === 'home' && <HomeScreen />}
+            {tab === 'home' && <HomeScreen onNavigate={(next) => setTab(next)} />}
             {tab === 'vault' && (
               <VaultScreen
                 sleepActive={sleepActive}

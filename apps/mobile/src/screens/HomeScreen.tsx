@@ -34,6 +34,7 @@ import { preferences } from '../services/preferences';
 import { PillButton } from '../components/PillButton';
 import { SurfaceCard } from '../components/SurfaceCard';
 import PhotoInstantSheet from './PhotoInstantSheet';
+import OrbHome from './OrbHome';
 import { useTheme } from '../theme/ThemeProvider';
 import { radii, type Palette } from '../theme/tokens';
 import { MOOD_TAG_META } from '../utils/keepsakeMeta';
@@ -84,11 +85,16 @@ function toPlayable(clip: ClipRow): PlayableClip {
   };
 }
 
-export default function HomeScreen() {
+export default function HomeScreen({
+  onNavigate,
+}: {
+  onNavigate?: (tab: 'vault' | 'settings') => void;
+} = {}) {
   const [snap, setSnap] = useState(() => runtime.getSnapshot());
   const [note, setNote] = useState('');
   const [moodTag, setMoodTag] = useState<MoodTag>('BIG_KISS');
   const [shakeEnabled, setShakeEnabled] = useState(() => preferences.get().shakeToPlayEnabled);
+  const [homeStyle, setHomeStyle] = useState(() => preferences.get().homeStyle);
   const [recording, setRecording] = useState(false);
   const { colors, fonts, paletteName } = useTheme();
   const styles = useMemo(
@@ -129,8 +135,14 @@ export default function HomeScreen() {
   useEffect(() => runtime.subscribe(setSnap), []);
 
   useEffect(() => {
-    const unsub = preferences.subscribe((p) => setShakeEnabled(p.shakeToPlayEnabled));
-    void preferences.load().then((p) => setShakeEnabled(p.shakeToPlayEnabled));
+    const unsub = preferences.subscribe((p) => {
+      setShakeEnabled(p.shakeToPlayEnabled);
+      setHomeStyle(p.homeStyle);
+    });
+    void preferences.load().then((p) => {
+      setShakeEnabled(p.shakeToPlayEnabled);
+      setHomeStyle(p.homeStyle);
+    });
     return unsub;
   }, []);
 
@@ -200,7 +212,7 @@ export default function HomeScreen() {
   // Foreground-only Shake-to-Play on Home, sharing the same warm pill/toast
   // feedback and haptic as Vault.
   useEffect(() => {
-    if (!BRAND.features.keepsakeV11) return;
+    if (!BRAND.features.keepsakeV11 || homeStyle === 'orb') return;
     let cancelled = false;
     let appState = AppState.currentState;
     let subscription: { remove: () => void } | null = null;
@@ -254,7 +266,7 @@ export default function HomeScreen() {
       subscription?.remove();
       appSub.remove();
     };
-  }, [cameraOpen, showShakeToast]);
+  }, [cameraOpen, homeStyle, showShakeToast]);
 
   const clearRecordingTimers = useCallback(() => {
     if (tickRef.current) {
@@ -480,6 +492,15 @@ export default function HomeScreen() {
       : online
         ? 'Connected'
         : 'Offline — clips wait safely';
+
+  if (homeStyle === 'orb') {
+    return (
+      <OrbHome
+        onOpenVault={() => onNavigate?.('vault')}
+        onOpenSettings={() => onNavigate?.('settings')}
+      />
+    );
+  }
 
   const seconds = Math.min(UI_MAX_RECORD_MS, elapsedMs) / 1000;
   const hasNewArrivals = snap.unseenKissesCount > 0 || snap.unseenMediaCount > 0;
