@@ -174,6 +174,11 @@ Work before the first commit is represented by the initial project files in `54a
 - Refreshed `docs/work.md`, `docs/Arsh_Work_Log_2026-12-24.xlsx`, and `docs/Arsh_Work_Log_2026-12-24.docx` with commits `f011151`/`435110e`, current feature/schema/default details, verification snapshot, open gates, and next steps.
 - Replaced the tracked `docs/work-log-2026-12-24.md` with `docs/work.md`; untracked `name-change` remains untouched.
 
+### Codebase map doc (follow-up)
+
+- Added `docs/where-everything-is.md`: a full hand-edit map covering logo/icon assets (`apps/mobile/assets/` → `brand.config.ts` → `app.config.ts`), workspace layout (canonical repo, read-only archive, release artifacts, PDFs, stale root copies), every screen/service/storage/theme/util/backup file, worker routes/DO/TURN/secrets, tests, CI/Android build, docs, generated/do-not-edit paths, frozen identity invariants, and an "I want to change X → edit Y" quick-reference table.
+- Linked it from `README.md` and corrected the README work-log line to note `docs/work.md` is tracked (with generated `.docx`/`.xlsx` logs).
+
 ## Provenance — what was inspired by `archive/arsh-reference`
 
 The archived prototype is the original Google AI Studio / Kotlin + Jetpack Compose Arsh app (`archive/arsh-reference/`, snapshot in `archive/arsh-reference-snapshot.zip`). It was used **read-only** as a UI/feature reference; the canonical implementation remains `arsh-monorepo/` and no Kotlin/Room code was copied wholesale.

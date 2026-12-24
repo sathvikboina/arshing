@@ -64,7 +64,9 @@ Phase 3 V1.2 reference: `docs/phase-3-media-vault.md` (local photo/video vault u
 
 Phase 3.1 reference: `docs/phase-3-1-photo-instants.md` (Moments capture + persistent P2P photo/video delivery, SQLite v4–v6 `sync_state`/`is_muted`/`deleted_media_ids`, JPEG 1440 px/8 MiB and 720p/30 s/50 MiB MP4 pipelines, 3 s Undo, single Delete for both, unified camera sheet, and device QA gates; filename retained for existing links).
 
-Local daily work log (untracked when present): `docs/work.md`.
+Codebase map (where every asset, screen, service, config value, test, and doc lives, plus a "what to edit by hand" index): `docs/where-everything-is.md`. The app logo/icon assets live in `apps/mobile/assets/` (`icon.png`, `android-icon-*.png`, `splash-icon.png`) and are wired through `src/branding/brand.config.ts` + `app.config.ts`.
+
+Work log: `docs/work.md` (plus generated `docs/Arsh_Work_Log_2026-12-24.docx` / `.xlsx`).
 
 ## Phase 2 implemented (V1.1, behind `BRAND.features` flags)
 
