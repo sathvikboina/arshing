@@ -5,7 +5,7 @@ Status: **engineering audit complete (2026-12-24)**. Product/spec-owner confirma
 ## Source of truth
 
 - Spec §3.2: pragmas (`journal_mode=WAL`, `foreign_keys=ON`, `user_version`) and full DDL for `couple_profile`, plus `clips` through `created_at`.
-- `apps/mobile/src/storage/db.ts`: `SCHEMA_SQL_V1` (base DDL), `SCHEMA_VERSION = 1`, `MIGRATIONS`, `initSchema()`.
+- `apps/mobile/src/storage/db.ts`: `SCHEMA_SQL_V1` (base DDL), `MIGRATIONS`, `initSchema()`; `SCHEMA_VERSION` is now `2` after the Phase 2 keepsake migration (`docs/phase-2-keepsake.md`).
 - `apps/mobile/__tests__/db.test.ts`: schema/column, pragma, constraint, idempotency, legacy-adoption and future-version rejection tests.
 
 ## Column-by-column audit
@@ -48,7 +48,7 @@ Semantics: local tombstones are never broadcast on the wire and block resurrecti
 
 ## Schema invariants
 
-- `SCHEMA_VERSION = 1` uses `PRAGMA user_version`; migration code is forward-only and ordered.
+- `PRAGMA user_version` tracks the schema (`SCHEMA_VERSION = 2`); migration code is forward-only and ordered (`MIGRATIONS` contains v2). The base v1 audit below is unchanged.
 - Fresh installs run `SCHEMA_SQL_V1`, then all `MIGRATIONS` (`version > 1`), converging on the same schema as upgraded installs.
 - Opening a database whose `user_version` exceeds the app's supported version throws `DB_SCHEMA_TOO_NEW` rather than risking corruption.
 - `journal_mode=WAL` and `foreign_keys=ON` are applied on every open.

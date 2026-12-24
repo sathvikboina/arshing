@@ -48,7 +48,8 @@ import {
 } from '../utils/crypto';
 import { buildPairingLink, parsePairingLink } from '../utils/pairingLink';
 import { SurfaceCard } from '../components/SurfaceCard';
-import { colors } from '../theme/tokens';
+import { useTheme } from '../theme/ThemeProvider';
+import type { Palette } from '../theme/tokens';
 
 type Phase = 'choose' | 'awaiting' | 'scanning' | 'safety' | 'verified' | 'mismatch' | 'demo';
 
@@ -90,6 +91,8 @@ export default function PairingScreen({
   const [safety, setSafety] = useState<SafetyInfo | null>(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [scanLocked, setScanLocked] = useState(false);
+  const { colors, fonts } = useTheme();
+  const styles = useMemo(() => makeStyles(colors, fonts.heading), [colors, fonts.heading]);
 
   const signalingRef = useRef<SignalingClient | null>(null);
   const sessionRef = useRef<SyncSession | null>(null);
@@ -506,7 +509,7 @@ export default function PairingScreen({
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content}>
-      <StatusBar style="light" />
+      <StatusBar style={colors.bg === '#121114' ? 'light' : 'dark'} />
       <Text style={styles.title}>{BRAND.displayName}</Text>
 
       {phase === 'choose' && (
@@ -518,7 +521,7 @@ export default function PairingScreen({
             value={myName}
             onChangeText={setMyName}
             placeholder="Your name"
-            placeholderTextColor="#7a7f8a"
+            placeholderTextColor={colors.textMuted}
             maxLength={64}
           />
           {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -578,10 +581,10 @@ export default function PairingScreen({
               />
             </View>
           ) : (
-            <ActivityIndicator color="#C89D72" />
+            <ActivityIndicator color={colors.accent} />
           )}
           {error ? <Text style={styles.error}>{error}</Text> : null}
-          {busy ? <ActivityIndicator color="#C89D72" /> : null}
+          {busy ? <ActivityIndicator color={colors.accent} /> : null}
           <Pressable
             style={[styles.button, styles.secondary]}
             onPress={() => {
@@ -652,45 +655,64 @@ export default function PairingScreen({
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: 24, paddingTop: 64, paddingBottom: 48 },
-  title: { color: '#C89D72', fontSize: 15, letterSpacing: 2, textTransform: 'uppercase', marginBottom: 24 },
-  section: { gap: 14, marginTop: 12 },
-  heading: { color: '#F2F0E8', fontSize: 24, fontWeight: '600' },
-  label: { color: '#AAB4AA', fontSize: 13 },
-  input: {
-    borderColor: '#2B342F',
-    borderWidth: 1,
-    borderRadius: 10,
-    color: '#F2F0E8',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 16,
-  },
-  button: {
-    backgroundColor: '#C89D72',
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  secondary: { backgroundColor: '#2B342F' },
-  ghost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: '#2B342F' },
-  danger: { backgroundColor: '#8a3b3b' },
-  buttonText: { color: '#101513', fontWeight: '700', fontSize: 16 },
-  ghostText: { color: '#AAB4AA', fontWeight: '600', fontSize: 15 },
-  error: { color: '#E29A8F', fontSize: 14 },
-  qrBox: { alignSelf: 'center', padding: 16, backgroundColor: '#ffffff', borderRadius: 12 },
-  countdown: { color: '#F2F0E8', fontSize: 22, textAlign: 'center', fontVariant: ['tabular-nums'] },
-  cameraBox: { height: 300, borderRadius: 16, overflow: 'hidden', backgroundColor: '#000' },
-  code: {
-    color: '#F2F0E8',
-    fontSize: 48,
-    fontWeight: '700',
-    letterSpacing: 6,
-    textAlign: 'center',
-    fontVariant: ['tabular-nums'],
-  },
-  instruction: { color: '#AAB4AA', fontSize: 15, lineHeight: 21 },
-  hint: { color: '#C89D72', fontSize: 13 },
-});
+const makeStyles = (colors: Palette, headingFont?: string) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: colors.bg },
+    content: { padding: 24, paddingTop: 64, paddingBottom: 48 },
+    title: {
+      color: colors.accent,
+      fontSize: 15,
+      letterSpacing: 2,
+      textTransform: 'uppercase',
+      marginBottom: 24,
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    section: { gap: 14, marginTop: 12 },
+    heading: {
+      color: colors.textPrimary,
+      fontSize: 24,
+      fontWeight: '600',
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    label: { color: colors.textSecondary, fontSize: 13 },
+    input: {
+      borderColor: colors.border,
+      borderWidth: 1,
+      borderRadius: 10,
+      color: colors.textPrimary,
+      backgroundColor: colors.surfaceRaised,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      fontSize: 16,
+    },
+    button: {
+      backgroundColor: colors.accent,
+      borderRadius: 12,
+      paddingVertical: 14,
+      alignItems: 'center',
+    },
+    secondary: { backgroundColor: colors.surfaceRaised },
+    ghost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.border },
+    danger: { backgroundColor: colors.danger },
+    buttonText: { color: colors.onAccent, fontWeight: '700', fontSize: 16 },
+    ghostText: { color: colors.textSecondary, fontWeight: '600', fontSize: 15 },
+    error: { color: colors.danger, fontSize: 14 },
+    qrBox: { alignSelf: 'center', padding: 16, backgroundColor: '#ffffff', borderRadius: 12 },
+    countdown: {
+      color: colors.textPrimary,
+      fontSize: 22,
+      textAlign: 'center',
+      fontVariant: ['tabular-nums'],
+    },
+    cameraBox: { height: 300, borderRadius: 16, overflow: 'hidden', backgroundColor: '#000' },
+    code: {
+      color: colors.textPrimary,
+      fontSize: 48,
+      fontWeight: '700',
+      letterSpacing: 6,
+      textAlign: 'center',
+      fontVariant: ['tabular-nums'],
+    },
+    instruction: { color: colors.textSecondary, fontSize: 15, lineHeight: 21 },
+    hint: { color: colors.accent, fontSize: 13 },
+  });

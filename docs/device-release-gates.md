@@ -15,6 +15,8 @@ Status legend: **Blocked here** = cannot be executed in the Linux CI/agent envir
 | PBKDF2-HMAC-SHA256 600k timing benchmark on target device | **Blocked here** | `benchmarkPbkdf2()` device timing |
 | Frozen identity (`com.sathvik.voicejar`, `arsh://pair`, support email, privacy URL) and solo-demo gate off by default | **Verified locally** | `apps/mobile/__tests__/branding.test.ts`; `brand.config.ts` is the single source |
 | SQLite schema audit / migration guard | **Verified locally** (owner sign-off open) | `docs/phase-1-sqlite-schema-audit.md`, `apps/mobile/__tests__/db.test.ts` |
+| Phase 2 keepsake logic (metadata, v1→v2 migration, shuffle, shake gate, sleep queue, prefs, backup compat) | **Verified locally** | `apps/mobile/__tests__/phase2.test.ts`, `db.test.ts`, `restore.test.ts` |
+| Phase 2 on-device QA (accelerometer shake threshold/cooldown, background exclusion, app-lock pause, font rendering in release, Sleep Audio Queue audio focus/fade, palette + Bedside Dim contrast, v1→v2 upgrade with user data) | **Blocked here** | Physical Android device pass on release-like build |
 
 ## Notes
 

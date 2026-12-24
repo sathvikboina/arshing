@@ -1,9 +1,11 @@
-// Screen 2: Home — Press-and-Hold Orb, presence pill, optional 1-line note.
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+// Screen 2: Home — Press-and-Hold Orb, presence pill, optional 1-line note
+// and Phase 2 mood tag selector.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   PanResponder,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -25,12 +27,18 @@ import {
   UI_MAX_RECORD_MS,
 } from '../services/audio';
 import { runtime } from '../services/runtime';
+import { preferences } from '../services/preferences';
 import { PillButton } from '../components/PillButton';
+import { useTheme } from '../theme/ThemeProvider';
+import type { Palette } from '../theme/tokens';
+import { MOOD_TAG_META } from '../utils/keepsakeMeta';
 import {
   MAX_AUDIO_FILE_BYTES,
   MAX_DURATION_MS,
   MAX_MEMORY_NOTE_CHARS,
   MIN_DURATION_MS,
+  MOOD_TAGS,
+  type MoodTag,
 } from '../types/models';
 
 const CANCEL_SLIDE_PX = 80;
@@ -39,7 +47,12 @@ const KEEP_AWAKE_TAG = 'arsh-recording';
 export default function HomeScreen() {
   const [snap, setSnap] = useState(() => runtime.getSnapshot());
   const [note, setNote] = useState('');
+  const [moodTag, setMoodTag] = useState<MoodTag>('BIG_KISS');
+  const [shakeEnabled, setShakeEnabled] = useState(() => preferences.get().shakeToPlayEnabled);
   const [recording, setRecording] = useState(false);
+  const { colors, fonts, paletteName } = useTheme();
+  const styles = useMemo(() => makeStyles(colors, fonts.heading), [colors, fonts.heading]);
+  const captionColor = colors.textMuted;
   const [cancelling, setCancelling] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +73,12 @@ export default function HomeScreen() {
   noteRef.current = note;
 
   useEffect(() => runtime.subscribe(setSnap), []);
+
+  useEffect(() => {
+    const unsub = preferences.subscribe((p) => setShakeEnabled(p.shakeToPlayEnabled));
+    void preferences.load().then((p) => setShakeEnabled(p.shakeToPlayEnabled));
+    return unsub;
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -160,7 +179,7 @@ export default function HomeScreen() {
           setError('Recording exceeded the 256 KB limit and was discarded.');
           return;
         }
-        const row = await runtime.recordClip(bytes, durationMs, noteRef.current);
+        const row = await runtime.recordClip(bytes, durationMs, noteRef.current, moodTag);
         await deleteTempRecording(uri);
         if (!row) {
           setError('Recording was outside the accepted 0.5–8.5 second range.');
@@ -177,7 +196,7 @@ export default function HomeScreen() {
         setError(err instanceof Error ? err.message : 'Could not save recording.');
       }
     },
-    [clearRecordingTimers, deleteTempRecording, recorder, resetRecordingState, showToast]
+    [clearRecordingTimers, deleteTempRecording, moodTag, recorder, resetRecordingState, showToast]
   );
 
   const beginRecording = useCallback(async () => {
@@ -306,7 +325,11 @@ export default function HomeScreen() {
   const seconds = Math.min(UI_MAX_RECORD_MS, elapsedMs) / 1000;
 
   return (
-    <View style={styles.root}>
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={styles.scrollContent}
+      keyboardShouldPersistTaps="handled"
+    >
       <View style={styles.header}>
         <View>
           <Text style={styles.brand}>{BRAND.displayName}</Text>
@@ -377,6 +400,29 @@ export default function HomeScreen() {
         )}
       </View>
 
+      {BRAND.features.keepsakeV11 && (
+        <View style={styles.moodRow}>
+          {MOOD_TAGS.map((m) => {
+            const active = moodTag === m;
+            return (
+              <Pressable
+                key={m}
+                style={[styles.moodChip, active && styles.moodChipActive]}
+                onPress={() => setMoodTag(m)}
+                disabled={recording}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`Mood ${MOOD_TAG_META[m].label}`}
+              >
+                <Text style={[styles.moodText, active && styles.moodTextActive]}>
+                  {MOOD_TAG_META[m].emoji} {MOOD_TAG_META[m].label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+
       <View style={styles.noteBox}>
         <Text style={styles.noteLabel}>One-line note (optional)</Text>
         <TextInput
@@ -386,7 +432,7 @@ export default function HomeScreen() {
           editable={!recording}
           maxLength={MAX_MEMORY_NOTE_CHARS}
           placeholder="A small thought for this moment…"
-          placeholderTextColor="#737F74"
+          placeholderTextColor={captionColor}
           returnKeyType="done"
         />
         <Text style={styles.noteCount}>
@@ -396,6 +442,14 @@ export default function HomeScreen() {
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {toast ? <Text style={styles.toast}>{toast}</Text> : null}
+      {BRAND.features.keepsakeV11 && !snap.demoMode && (
+        <Text style={styles.hintSmall}>
+          {shakeEnabled
+            ? 'Shake-to-Play is on: shake while in the app to play an unlocked favorite.'
+            : 'Shake-to-Play is off (Settings → Keepsake playback).'}
+          {paletteName === 'sunlitRoseCream' ? ' · Sunlit Rose Cream' : ''}
+        </Text>
+      )}
 
       <PillButton
         label={nudgeBusy ? 'Sending…' : STRINGS.imHere}
@@ -405,106 +459,139 @@ export default function HomeScreen() {
         disabled={snap.demoMode || nudgeBusy}
         accessibilityLabel="Send an I’m here nudge"
       />
-    </View>
+    </ScrollView>
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 26, paddingTop: 34, paddingBottom: 18 },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  brand: {
-    color: '#C89D72',
-    fontSize: 13,
-    letterSpacing: 2,
-    textTransform: 'uppercase',
-  },
-  greeting: { color: '#F2F0E8', fontSize: 24, fontWeight: '600', marginTop: 4 },
-  presencePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#202922',
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    maxWidth: 190,
-  },
-  presencePillOnline: { backgroundColor: '#25382D' },
-  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#737F74' },
-  dotOnline: { backgroundColor: '#8EB79A' },
-  presenceText: { color: '#c9ced8', fontSize: 12, flexShrink: 1 },
-  alertBanner: {
-    marginTop: 16,
-    backgroundColor: '#342D22',
-    borderRadius: 12,
-    padding: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  alertText: { color: '#E8CDAE', fontSize: 13, flex: 1 },
-  alertDismiss: { color: '#C89D72', fontWeight: '700', fontSize: 13 },
-  orbArea: { alignItems: 'center', marginTop: 28, marginBottom: 22 },
-  orb: {
-    width: 208,
-    height: 208,
-    borderRadius: 104,
-    backgroundColor: '#1B241E',
-    borderWidth: 1,
-    borderColor: '#38463B',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  orbRecording: {
-    backgroundColor: '#30271F',
-    borderColor: '#C89D72',
-    transform: [{ scale: 1.04 }],
-  },
-  orbCancelling: {
-    backgroundColor: '#2a1a1a',
-    borderColor: '#E29A8F',
-    transform: [{ scale: 0.96 }],
-  },
-  orbTime: { color: '#F2F0E8', fontSize: 42, fontWeight: '500', letterSpacing: -1 },
-  orbSub: { color: '#AAB4AA', fontSize: 14, marginTop: 6 },
-  hint: { color: '#AAB4AA', fontSize: 13, marginTop: 18, textAlign: 'center' },
-  maxHint: { color: '#C89D72', fontSize: 12, marginTop: 6 },
-  meterWrap: { width: '100%', alignItems: 'center', marginTop: 6 },
-  meterTrack: {
-    width: '56%',
-    height: 5,
-    borderRadius: 3,
-    overflow: 'hidden',
-    backgroundColor: '#303642',
-  },
-  meterFill: { height: '100%', backgroundColor: '#C89D72' },
-  noteBox: { marginTop: 4 },
-  noteLabel: { color: '#AAB4AA', fontSize: 13, marginBottom: 6 },
-  noteInput: {
-    backgroundColor: '#19201C',
-    borderColor: '#303A34',
-    borderWidth: 1,
-    borderRadius: 10,
-    color: '#F2F0E8',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 15,
-  },
-  noteCount: { color: '#737F74', fontSize: 11, alignSelf: 'flex-end', marginTop: 4 },
-  error: { color: '#E29A8F', fontSize: 14, marginTop: 12 },
-  toast: { color: '#C89D72', fontSize: 14, marginTop: 12 },
-  imHere: {
-    marginTop: 'auto',
-    backgroundColor: '#2B342F',
-    borderRadius: 12,
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  disabled: { opacity: 0.4 },
-  imHereText: { color: '#F2F0E8', fontWeight: '600', fontSize: 15 },
-});
+const makeStyles = (colors: Palette, headingFont?: string) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: colors.bg },
+    scrollContent: { paddingHorizontal: 26, paddingTop: 34, paddingBottom: 22, flexGrow: 1 },
+    header: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'flex-start',
+      gap: 12,
+    },
+    brand: {
+      color: colors.accent,
+      fontSize: 13,
+      letterSpacing: 2,
+      textTransform: 'uppercase',
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    greeting: {
+      color: colors.textPrimary,
+      fontSize: 24,
+      fontWeight: '600',
+      marginTop: 4,
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    presencePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: colors.surfaceRaised,
+      borderRadius: 999,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      maxWidth: 190,
+    },
+    presencePillOnline: { backgroundColor: colors.accentSoft },
+    dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.textMuted },
+    dotOnline: { backgroundColor: colors.presenceOnline },
+    presenceText: { color: colors.textSecondary, fontSize: 12, flexShrink: 1 },
+    alertBanner: {
+      marginTop: 16,
+      backgroundColor: colors.surfaceRaised,
+      borderRadius: 12,
+      padding: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    alertText: { color: colors.warning, fontSize: 13, flex: 1 },
+    alertDismiss: { color: colors.accent, fontWeight: '700', fontSize: 13 },
+    orbArea: { alignItems: 'center', marginTop: 24, marginBottom: 18 },
+    orb: {
+      width: 208,
+      height: 208,
+      borderRadius: 104,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    orbRecording: {
+      backgroundColor: colors.surfaceRaised,
+      borderColor: colors.accent,
+      transform: [{ scale: 1.04 }],
+    },
+    orbCancelling: {
+      backgroundColor: colors.surfaceRaised,
+      borderColor: colors.danger,
+      transform: [{ scale: 0.96 }],
+    },
+    orbTime: {
+      color: colors.textPrimary,
+      fontSize: 42,
+      fontWeight: '500',
+      letterSpacing: -1,
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    orbSub: { color: colors.textSecondary, fontSize: 14, marginTop: 6 },
+    hint: { color: colors.textSecondary, fontSize: 13, marginTop: 16, textAlign: 'center' },
+    maxHint: { color: colors.accent, fontSize: 12, marginTop: 6 },
+    meterWrap: { width: '100%', alignItems: 'center', marginTop: 6 },
+    meterTrack: {
+      width: '56%',
+      height: 5,
+      borderRadius: 3,
+      overflow: 'hidden',
+      backgroundColor: colors.border,
+    },
+    meterFill: { height: '100%', backgroundColor: colors.accent },
+    moodRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginBottom: 12,
+    },
+    moodChip: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+      borderRadius: 999,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+    },
+    moodChipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+    moodText: { color: colors.textSecondary, fontSize: 12, fontWeight: '600' },
+    moodTextActive: { color: colors.onAccent },
+    noteBox: { marginTop: 4 },
+    noteLabel: { color: colors.textSecondary, fontSize: 13, marginBottom: 6 },
+    noteInput: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderWidth: 1,
+      borderRadius: 10,
+      color: colors.textPrimary,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      fontSize: 15,
+    },
+    noteCount: { color: colors.textMuted, fontSize: 11, alignSelf: 'flex-end', marginTop: 4 },
+    error: { color: colors.danger, fontSize: 14, marginTop: 12 },
+    toast: { color: colors.accent, fontSize: 14, marginTop: 12 },
+    hintSmall: { color: colors.textMuted, fontSize: 12, marginTop: 10, lineHeight: 17 },
+    imHere: {
+      marginTop: 18,
+      backgroundColor: colors.surfaceRaised,
+      borderRadius: 12,
+      paddingVertical: 14,
+      alignItems: 'center',
+    },
+    disabled: { opacity: 0.4 },
+    imHereText: { color: colors.textPrimary, fontWeight: '600', fontSize: 15 },
+  });

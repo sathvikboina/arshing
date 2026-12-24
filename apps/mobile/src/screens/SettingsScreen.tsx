@@ -1,7 +1,7 @@
 // Screen 4: Settings — storage meter, opt-in 90-day audio reclaim, Clear Local
 // Jar (keeps pairing), encrypted .arshbak backup/restore, phone-change Relink,
 // tombstone diagnostics, and privacy policy.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -17,7 +17,12 @@ import { ArshbakError } from '../backup/arshbak';
 import { BRAND } from '../branding/brand.config';
 import { STRINGS } from '../i18n/en';
 import { runtime } from '../services/runtime';
+import { preferences, type AppPreferences } from '../services/preferences';
+import type { MixPresetRow } from '../storage/db';
 import { SurfaceCard } from '../components/SurfaceCard';
+import { useTheme } from '../theme/ThemeProvider';
+import { MOOD_TAGS, type MoodTag } from '../types/models';
+import type { Palette } from '../theme/tokens';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -75,8 +80,20 @@ export default function SettingsScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<AppPreferences>(() => preferences.get());
+  const [presets, setPresets] = useState<MixPresetRow[]>([]);
+  const [presetTitle, setPresetTitle] = useState('');
+  const [presetMoods, setPresetMoods] = useState<MoodTag[]>([]);
+  const { colors, fonts } = useTheme();
+  const styles = useMemo(() => makeStyles(colors, fonts.heading), [colors, fonts.heading]);
 
   useEffect(() => runtime.subscribe(setSnap), []);
+
+  useEffect(() => {
+    const unsub = preferences.subscribe(setPrefs);
+    void preferences.load().then(setPrefs);
+    return unsub;
+  }, []);
 
   const reload = useCallback(async () => {
     if (!runtime.db) return;
@@ -88,6 +105,9 @@ export default function SettingsScreen({
     setAudioBytes(bytes);
     setWarnBytes(profile?.storage_warn_bytes ?? 262_144_000);
     setTombstones(tombs);
+    if (BRAND.features.keepsakeV11 && runtime.db) {
+      setPresets(await runtime.getMixPresets());
+    }
   }, []);
 
   useEffect(() => {
@@ -180,6 +200,28 @@ export default function SettingsScreen({
     });
   };
 
+  const updatePrefs = async (patch: Partial<AppPreferences>) => {
+    setPrefs(await preferences.update(patch));
+  };
+
+  const onCreatePreset = async () => {
+    if (!presetTitle.trim()) {
+      setError('Give the mix preset a title first.');
+      return;
+    }
+    await run('preset', async () => {
+      await runtime.createMixPreset({
+        title: presetTitle,
+        moodFilters: presetMoods,
+        audioPauseSec: prefs.sleepPauseGapSec,
+        shuffle: true,
+      });
+      setPresetTitle('');
+      setPresetMoods([]);
+      return 'Mix preset saved.';
+    });
+  };
+
   const ratio = warnBytes > 0 ? Math.min(1, audioBytes / warnBytes) : 0;
 
   return (
@@ -207,6 +249,119 @@ export default function SettingsScreen({
           them or opt in to reclaiming older audio.
         </Text>
       </SurfaceCard>
+
+      {BRAND.features.keepsakeV11 && (
+        <SurfaceCard style={styles.card}>
+          <Text style={styles.cardTitle}>Keepsake playback</Text>
+          {BRAND.features.sunlitRoseCreamTheme && (
+            <View style={styles.row}>
+              <Text style={styles.rowLabel}>Palette</Text>
+              <Pressable
+                onPress={() =>
+                  void updatePrefs({
+                    themeMode:
+                      prefs.themeMode === 'sunlitRoseCream' ? 'darkGreen' : 'sunlitRoseCream',
+                  })
+                }
+                accessibilityRole="switch"
+                accessibilityState={{ checked: prefs.themeMode === 'sunlitRoseCream' }}
+              >
+                <Text style={styles.toggleValue}>
+                  {prefs.themeMode === 'sunlitRoseCream' ? 'Sunlit Rose Cream' : 'Dark Green'}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Shake-to-Play</Text>
+            <Pressable
+              onPress={() => void updatePrefs({ shakeToPlayEnabled: !prefs.shakeToPlayEnabled })}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: prefs.shakeToPlayEnabled }}
+            >
+              <Text style={styles.toggleValue}>{prefs.shakeToPlayEnabled ? 'On' : 'Off'}</Text>
+            </Pressable>
+          </View>
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>App lock active (pauses shake)</Text>
+            <Pressable
+              onPress={() => void updatePrefs({ appLocked: !prefs.appLocked })}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: prefs.appLocked }}
+            >
+              <Text style={styles.toggleValue}>{prefs.appLocked ? 'Locked' : 'Unlocked'}</Text>
+            </Pressable>
+          </View>
+          <View style={styles.row}>
+            <Text style={styles.rowLabel}>Bedside Dim</Text>
+            <Pressable
+              onPress={() => void updatePrefs({ bedsideDim: !prefs.bedsideDim })}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: prefs.bedsideDim }}
+            >
+              <Text style={styles.toggleValue}>{prefs.bedsideDim ? 'On' : 'Off'}</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.caption}>
+            Bedside Dim applies to the Sleep Audio Queue only. Shake-to-Play plays an unlocked
+            favorite and is disabled while the app is backgrounded or app lock is active.
+          </Text>
+
+          <Text style={styles.subTitle}>Mix presets</Text>
+          <TextInput
+            style={styles.input}
+            value={presetTitle}
+            onChangeText={setPresetTitle}
+            placeholder="Preset title (e.g. Cozy Night)"
+            placeholderTextColor={colors.textMuted}
+            maxLength={64}
+          />
+          <View style={styles.chipRow}>
+            {MOOD_TAGS.map((mood) => {
+              const selected = presetMoods.includes(mood);
+              return (
+                <Pressable
+                  key={mood}
+                  style={[styles.chip, selected && styles.chipActive]}
+                  onPress={() =>
+                    setPresetMoods((prev) =>
+                      prev.includes(mood) ? prev.filter((m) => m !== mood) : [...prev, mood]
+                    )
+                  }
+                >
+                  <Text style={[styles.chipText, selected && styles.chipTextActive]}>
+                    {mood.replace('_', ' ')}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Pressable style={[styles.button, styles.secondary]} onPress={() => void onCreatePreset()}>
+            <Text style={styles.buttonText}>Save mix preset</Text>
+          </Pressable>
+          {presets.map((preset) => (
+            <View key={preset.id} style={styles.presetRow}>
+              <View style={styles.presetMeta}>
+                <Text style={styles.rowValue}>{preset.title}</Text>
+                <Text style={styles.caption}>
+                  Pause {preset.audio_pause_sec}s · {preset.mood_filter_csv || 'All moods'}
+                  {preset.favorites_only === 1 ? ' · Favorites' : ''}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() =>
+                  void run('preset-delete', async () => {
+                    await runtime.deleteMixPreset(preset.id);
+                    return 'Mix preset deleted.';
+                  })
+                }
+              >
+                <Text style={styles.deleteAction}>Delete</Text>
+              </Pressable>
+            </View>
+          ))}
+        </SurfaceCard>
+      )}
 
       <SurfaceCard style={styles.card}>
         <Text style={styles.cardTitle}>Pairing</Text>
@@ -272,7 +427,7 @@ export default function SettingsScreen({
           value={password}
           onChangeText={setPassword}
           placeholder="Backup password"
-          placeholderTextColor="#7a7f8a"
+          placeholderTextColor={colors.textMuted}
           secureTextEntry
           autoCapitalize="none"
           autoCorrect={false}
@@ -340,7 +495,7 @@ export default function SettingsScreen({
         )}
       </SurfaceCard>
 
-      {busy && <ActivityIndicator color="#C89D72" style={styles.spinner} />}
+      {busy && <ActivityIndicator color={colors.accent} style={styles.spinner} />}
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {status ? <Text style={styles.status}>{status}</Text> : null}
 
@@ -368,55 +523,113 @@ export default function SettingsScreen({
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#101513' },
-  content: { paddingHorizontal: 22, paddingTop: 34, paddingBottom: 44 },
-  brand: { color: '#C89D72', fontSize: 13, letterSpacing: 2, textTransform: 'uppercase' },
-  title: { color: '#F2F0E8', fontSize: 26, fontWeight: '600', marginTop: 4, marginBottom: 18 },
-  card: {
-    backgroundColor: '#19201C',
-    borderRadius: 18,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: '#303A34',
-    marginBottom: 16,
-    gap: 10,
-  },
-  cardTitle: { color: '#F2F0E8', fontSize: 16, fontWeight: '600' },
-  meterValue: { color: '#F2F0E8', fontSize: 20, fontWeight: '700' },
-  meterMuted: { color: '#AAB4AA', fontSize: 12, fontWeight: '400' },
-  meterTrack: { height: 10, borderRadius: 999, backgroundColor: '#2B342F', overflow: 'hidden' },
-  meterFill: { height: '100%', backgroundColor: '#C89D72' },
-  meterFillHigh: { backgroundColor: '#E29A8F' },
-  caption: { color: '#AAB4AA', fontSize: 13, lineHeight: 19 },
-  row: { flexDirection: 'row', justifyContent: 'space-between' },
-  rowLabel: { color: '#AAB4AA', fontSize: 14 },
-  rowValue: { color: '#F2F0E8', fontSize: 14, fontWeight: '600' },
-  input: {
-    borderColor: '#2B342F',
-    borderWidth: 1,
-    borderRadius: 10,
-    color: '#F2F0E8',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  button: {
-    backgroundColor: '#C89D72',
-    borderRadius: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    alignItems: 'center',
-  },
-  secondary: { backgroundColor: '#303A34' },
-  danger: { backgroundColor: '#7a2e2e' },
-  buttonRow: { flexDirection: 'row', gap: 10 },
-  flex: { flex: 1 },
-  buttonText: { color: '#F2F0E8', fontSize: 14, fontWeight: '600', textAlign: 'center' },
-  spinner: { marginVertical: 8 },
-  error: { color: '#ff9b9b', fontSize: 13, marginBottom: 10 },
-  status: { color: '#9fd8a8', fontSize: 13, marginBottom: 10 },
-  notice: { backgroundColor: '#2b241a', borderRadius: 12, padding: 12, marginBottom: 14 },
-  noticeText: { color: '#E8CDAE', fontSize: 13, lineHeight: 18 },
-  refresh: { alignSelf: 'center', paddingVertical: 10, paddingHorizontal: 16 },
-  refreshText: { color: '#C89D72', fontSize: 14, fontWeight: '600' },
-});
+const makeStyles = (colors: Palette, headingFont?: string) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: colors.bg },
+    content: { paddingHorizontal: 22, paddingTop: 34, paddingBottom: 44 },
+    brand: {
+      color: colors.accent,
+      fontSize: 13,
+      letterSpacing: 2,
+      textTransform: 'uppercase',
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    title: {
+      color: colors.textPrimary,
+      fontSize: 26,
+      fontWeight: '600',
+      marginTop: 4,
+      marginBottom: 18,
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    card: {
+      backgroundColor: colors.surface,
+      borderRadius: 18,
+      padding: 18,
+      borderWidth: 1,
+      borderColor: colors.border,
+      marginBottom: 16,
+      gap: 10,
+    },
+    cardTitle: {
+      color: colors.textPrimary,
+      fontSize: 16,
+      fontWeight: '600',
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    subTitle: { color: colors.textPrimary, fontSize: 14, fontWeight: '700', marginTop: 6 },
+    meterValue: { color: colors.textPrimary, fontSize: 20, fontWeight: '700' },
+    meterMuted: { color: colors.textSecondary, fontSize: 12, fontWeight: '400' },
+    meterTrack: {
+      height: 10,
+      borderRadius: 999,
+      backgroundColor: colors.surfaceRaised,
+      overflow: 'hidden',
+    },
+    meterFill: { height: '100%', backgroundColor: colors.accent },
+    meterFillHigh: { backgroundColor: colors.danger },
+    caption: { color: colors.textSecondary, fontSize: 13, lineHeight: 19 },
+    row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+    rowLabel: { color: colors.textSecondary, fontSize: 14, flexShrink: 1 },
+    rowValue: { color: colors.textPrimary, fontSize: 14, fontWeight: '600' },
+    toggleValue: { color: colors.accent, fontSize: 14, fontWeight: '700' },
+    input: {
+      borderColor: colors.border,
+      borderWidth: 1,
+      borderRadius: 10,
+      color: colors.textPrimary,
+      backgroundColor: colors.surfaceRaised,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+    },
+    chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    chip: {
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceRaised,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+    },
+    chipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+    chipText: { color: colors.textSecondary, fontSize: 12, fontWeight: '600' },
+    chipTextActive: { color: colors.onAccent },
+    presetRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+      paddingTop: 4,
+    },
+    presetMeta: { flex: 1, gap: 2 },
+    deleteAction: { color: colors.danger, fontSize: 13, fontWeight: '600' },
+    button: {
+      backgroundColor: colors.accent,
+      borderRadius: 10,
+      paddingVertical: 12,
+      paddingHorizontal: 14,
+      alignItems: 'center',
+    },
+    secondary: { backgroundColor: colors.surfaceRaised },
+    danger: { backgroundColor: colors.danger },
+    buttonRow: { flexDirection: 'row', gap: 10 },
+    flex: { flex: 1 },
+    buttonText: {
+      color: colors.textPrimary,
+      fontSize: 14,
+      fontWeight: '600',
+      textAlign: 'center',
+    },
+    spinner: { marginVertical: 8 },
+    error: { color: colors.danger, fontSize: 13, marginBottom: 10 },
+    status: { color: colors.presenceOnline, fontSize: 13, marginBottom: 10 },
+    notice: {
+      backgroundColor: colors.surfaceRaised,
+      borderRadius: 12,
+      padding: 12,
+      marginBottom: 14,
+    },
+    noticeText: { color: colors.warning, fontSize: 13, lineHeight: 18 },
+    refresh: { alignSelf: 'center', paddingVertical: 10, paddingHorizontal: 16 },
+    refreshText: { color: colors.accent, fontSize: 14, fontWeight: '600' },
+  });

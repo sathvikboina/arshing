@@ -1,8 +1,10 @@
-// Screen 3: Vault — Received / Sent / Favorites tabs, Play All with fade,
-// per-clip favorite, manual retry (sent/failed) and confirmed delete.
+// Screen 3: Vault — Received / Sent / Favorites tabs, smart-shuffle Play All,
+// per-clip favorite/lock/mood/time editing, Sleep Audio Queue with pause gap,
+// timer, 30s fade-out + Bedside Dim, and foreground-only Shake-to-Play.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   FlatList,
   Pressable,
   StyleSheet,
@@ -10,13 +12,37 @@ import {
   View,
 } from 'react-native';
 import { File, Paths } from 'expo-file-system';
+import { Accelerometer } from 'expo-sensors';
 import { BRAND } from '../branding/brand.config';
 import { STRINGS } from '../i18n/en';
 import { PlaybackController, type PlayableClip } from '../services/audio';
+import { preferences, type AppPreferences } from '../services/preferences';
 import { runtime } from '../services/runtime';
-import type { ClipRow } from '../types/models';
+import {
+  createShakeToPlayGate,
+  GRAVITY_EARTH,
+  pickShakeFavorite,
+} from '../services/shakeToPlay';
+import {
+  SLEEP_TIMER_OPTIONS_MIN,
+  SleepQueueEngine,
+} from '../services/sleepQueue';
+import {
+  MOOD_TAG_META,
+  clampInt,
+} from '../utils/keepsakeMeta';
+import { smartShuffle } from '../utils/smartShuffle';
+import {
+  MOOD_TAGS,
+  TIME_OF_DAY_TAGS,
+  type ClipRow,
+  type MoodTag,
+  type TimeOfDayTag,
+} from '../types/models';
 import { SurfaceCard } from '../components/SurfaceCard';
 import { StatusBadge, type ClipStatus } from '../components/StatusBadge';
+import { useTheme } from '../theme/ThemeProvider';
+import type { Palette } from '../theme/tokens';
 
 type Tab = 'received' | 'sent' | 'favorites';
 
@@ -26,6 +52,18 @@ function clipFileUri(id: string): string {
 
 function isPlayable(clip: ClipRow): boolean {
   return clip.audio_state === 'present' && clip.local_uri !== null;
+}
+
+function toPlayable(clip: ClipRow): PlayableClip {
+  return {
+    id: clip.id,
+    uri: clipFileUri(clip.id),
+    is_favorite: clip.is_favorite,
+    played_count: clip.played_count,
+    last_played_at: clip.last_played_at,
+    audio_state: clip.audio_state,
+    is_clip_locked: clip.is_clip_locked,
+  };
 }
 
 function statusLabel(clip: ClipRow): { text: string; tone: 'ok' | 'wait' | 'warn' | 'bad' } {
@@ -74,25 +112,59 @@ function formatWhen(ts: number): string {
   return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${time}`;
 }
 
-export default function VaultScreen() {
+export default function VaultScreen({
+  sleepActive = false,
+  onSleepActiveChange,
+}: {
+  sleepActive?: boolean;
+  onSleepActiveChange?: (active: boolean) => void;
+} = {}) {
   const [snap, setSnap] = useState(() => runtime.getSnapshot());
   const [clips, setClips] = useState<ClipRow[]>([]);
   const [tab, setTab] = useState<Tab>('received');
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [playAllActive, setPlayAllActive] = useState(false);
+  const [sleepQueueActive, setSleepQueueActive] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<AppPreferences>(() => preferences.get());
 
   const playbackRef = useRef<PlaybackController | null>(null);
   if (!playbackRef.current) playbackRef.current = new PlaybackController();
+  const sleepRef = useRef<SleepQueueEngine | null>(null);
+  if (!sleepRef.current) sleepRef.current = new SleepQueueEngine();
+  const clipsRef = useRef<ClipRow[]>([]);
+  clipsRef.current = clips;
+
+  const { colors, fonts } = useTheme();
+  const styles = useMemo(() => makeStyles(colors, fonts.heading), [colors, fonts.heading]);
 
   useEffect(() => runtime.subscribe(setSnap), []);
+  useEffect(() => {
+    const unsub = preferences.subscribe(setPrefs);
+    void preferences.load().then(setPrefs);
+    return unsub;
+  }, []);
 
   useEffect(() => {
     const playback = playbackRef.current;
+    const sleep = sleepRef.current;
     return () => {
+      sleep?.stop();
       void playback?.stop();
     };
   }, []);
+
+  // Parent mirrors sleep state for Bedside Dim theming; if the engine stops on
+  // its own (timer elapsed), sync the local flag back down.
+  useEffect(() => {
+    if (!sleepActive && sleepQueueActive) {
+      sleepRef.current?.stop();
+      setSleepQueueActive(false);
+      setPlayingId(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sleepActive]);
 
   const reload = useCallback(async () => {
     const rows = await runtime.getClips();
@@ -110,11 +182,7 @@ export default function VaultScreen() {
   }, [clips, tab]);
 
   const playableInTab = useMemo(
-    () =>
-      filtered.filter(isPlayable).map<PlayableClip>((c) => ({
-        id: c.id,
-        uri: clipFileUri(c.id),
-      })),
+    () => filtered.filter(isPlayable).map(toPlayable),
     [filtered]
   );
 
@@ -126,48 +194,181 @@ export default function VaultScreen() {
   }, []);
 
   const stopPlayback = useCallback(async () => {
+    if (sleepRef.current?.isActive) {
+      sleepRef.current.stop();
+    }
     await playbackRef.current?.stop();
     setPlayingId(null);
     setPlayAllActive(false);
-  }, []);
+    setSleepQueueActive(false);
+    onSleepActiveChange?.(false);
+  }, [onSleepActiveChange]);
 
   const onPlayOne = useCallback(
     async (clip: ClipRow) => {
       if (!isPlayable(clip)) return;
       const playback = playbackRef.current!;
-      if (playingId === clip.id && !playAllActive) {
+      if (sleepQueueActive) await stopPlayback();
+      if (playingId === clip.id && !playAllActive && !sleepQueueActive) {
         await stopPlayback();
         return;
       }
       setPlayAllActive(false);
-      await playback.playSingle(
-        { id: clip.id, uri: clipFileUri(clip.id) },
-        { onTrackChange }
-      );
+      await playback.playSingle(toPlayable(clip), { onTrackChange });
     },
-    [onTrackChange, playAllActive, playingId, stopPlayback]
+    [onTrackChange, playAllActive, playingId, sleepQueueActive, stopPlayback]
   );
 
   const onPlayAll = useCallback(async () => {
+    if (sleepQueueActive) {
+      await stopPlayback();
+      return;
+    }
     if (playAllActive) {
       await stopPlayback();
       return;
     }
     if (playableInTab.length === 0) return;
+    // Weighted smart shuffle without replacement (favorites/new/stale favored).
+    const ordered = BRAND.features.keepsakeV11 ? smartShuffle(playableInTab) : playableInTab;
     setPlayAllActive(true);
-    await playbackRef.current!.playAll(playableInTab, {
+    await playbackRef.current!.playAll(ordered, {
       onTrackChange,
       onFinishAll: () => {
         setPlayAllActive(false);
         setPlayingId(null);
       },
     });
-  }, [onTrackChange, playAllActive, playableInTab, stopPlayback]);
+  }, [onTrackChange, playAllActive, playableInTab, sleepQueueActive, stopPlayback]);
 
-  const onToggleFavorite = useCallback(async (clip: ClipRow) => {
-    await runtime.toggleFavorite(clip.id, clip.is_favorite !== 1);
-    await reload();
-  }, [reload]);
+  const startSleepQueue = useCallback(async () => {
+    if (sleepQueueActive) {
+      await stopPlayback();
+      return;
+    }
+    const playback = playbackRef.current!;
+    const engine = sleepRef.current!;
+    await playback.stop();
+    const queue = clipsRef.current.filter(isPlayable).map(toPlayable);
+    if (queue.length === 0) return;
+    const current = preferences.get();
+    setPlayAllActive(false);
+    const started = engine.start(
+      queue,
+      {
+        pauseGapSec: current.sleepPauseGapSec,
+        timerMinutes: current.sleepTimerMinutes,
+        fadeOut: current.sleepFadeOut,
+        bedsideDim: current.bedsideDim,
+      },
+      {
+        onVolumeChange: (volume) => playback.setVolume(volume),
+        onPlay: (clip) => {
+          void playback.playSleepClip(clip, {
+            initialVolume: engine.currentVolume,
+            onTrackChange,
+            onFinish: () => engine.notifyTrackFinished(clip.id),
+          });
+        },
+        onStop: () => {
+          setSleepQueueActive(false);
+          onSleepActiveChange?.(false);
+          setPlayingId(null);
+          void playback.stop().catch(() => undefined);
+        },
+      }
+    );
+    if (started) {
+      setSleepQueueActive(true);
+      onSleepActiveChange?.(true);
+    }
+  }, [onSleepActiveChange, onTrackChange, sleepQueueActive, stopPlayback]);
+
+  // Foreground-only Shake-to-Play: plays a weighted-random unlocked favorite.
+  useEffect(() => {
+    if (!BRAND.features.keepsakeV11) return;
+    let cancelled = false;
+    let appState = AppState.currentState;
+    let subscription: { remove: () => void } | null = null;
+    const gate = createShakeToPlayGate();
+    const appSub = AppState.addEventListener('change', (next) => {
+      appState = next;
+      if (next !== 'active') gate.reset();
+    });
+
+    const start = async () => {
+      try {
+        if (!(await Accelerometer.isAvailableAsync()) || cancelled) return;
+        Accelerometer.setUpdateInterval(120);
+        subscription = Accelerometer.addListener(({ x, y, z }) => {
+          const current = preferences.get();
+          const triggered = gate.handleAcceleration(
+            x * GRAVITY_EARTH,
+            y * GRAVITY_EARTH,
+            z * GRAVITY_EARTH,
+            {
+              enabled: current.shakeToPlayEnabled,
+              isForeground: appState === 'active',
+              isAppLocked: current.appLocked,
+            }
+          );
+          if (!triggered) return;
+          const pick = pickShakeFavorite(clipsRef.current);
+          if (!pick) return;
+          const playback = playbackRef.current;
+          if (!playback) return;
+          void (async () => {
+            await stopPlayback();
+            await playback.playSingle(toPlayable(pick), { onTrackChange });
+          })();
+        });
+      } catch {
+        // Sensor unavailable (simulator/web) — Shake-to-Play stays off.
+      }
+    };
+    void start();
+    return () => {
+      cancelled = true;
+      subscription?.remove();
+      appSub.remove();
+    };
+  }, [onTrackChange, stopPlayback]);
+
+  const onToggleFavorite = useCallback(
+    async (clip: ClipRow) => {
+      await runtime.toggleFavorite(clip.id, clip.is_favorite !== 1);
+      await reload();
+    },
+    [reload]
+  );
+
+  const onToggleLock = useCallback(
+    async (clip: ClipRow) => {
+      await runtime.setClipLocked(clip.id, clip.is_clip_locked !== 1);
+      await reload();
+    },
+    [reload]
+  );
+
+  const onChangeMood = useCallback(
+    async (clip: ClipRow, moodTag: MoodTag) => {
+      await runtime.setMoodTag(clip.id, moodTag);
+      await reload();
+    },
+    [reload]
+  );
+
+  const onChangeTimeOfDay = useCallback(
+    async (clip: ClipRow, timeOfDayTag: TimeOfDayTag) => {
+      await runtime.setTimeOfDayTag(clip.id, timeOfDayTag);
+      await reload();
+    },
+    [reload]
+  );
+
+  const updatePrefs = useCallback(async (patch: Partial<AppPreferences>) => {
+    setPrefs(await preferences.update(patch));
+  }, []);
 
   const onRetry = useCallback(
     async (clip: ClipRow) => {
@@ -215,6 +416,7 @@ export default function VaultScreen() {
     const isPlaying = playingId === item.id;
     const canRetry =
       item.direction === 'sent' && item.transfer_state === 'failed' && item.audio_state === 'present';
+    const editing = editingId === item.id;
     return (
       <SurfaceCard style={styles.card}>
         <View style={styles.cardTop}>
@@ -223,14 +425,22 @@ export default function VaultScreen() {
             onPress={() => void onPlayOne(item)}
             disabled={!playable}
           >
-            <Text style={styles.playIcon}>{isPlaying && !playAllActive ? '■' : '▶'}</Text>
+            <Text style={styles.playIcon}>{isPlaying ? '■' : '▶'}</Text>
           </Pressable>
           <View style={styles.cardMeta}>
             <View style={styles.tagRow}>
-              <Text style={styles.contextTag}>{item.context_tag || 'Clip'}</Text>
+              <Text style={styles.contextTag}>{item.time_of_day_tag || item.context_tag || 'Clip'}</Text>
               <Text style={styles.duration}>{formatDuration(item.duration_ms)}</Text>
               <Text style={styles.when}>{formatWhen(item.created_at)}</Text>
             </View>
+            {BRAND.features.keepsakeV11 && (
+              <View style={styles.keepsakeRow}>
+                <Text style={styles.moodBadge}>
+                  {MOOD_TAG_META[item.mood_tag].emoji} {MOOD_TAG_META[item.mood_tag].label}
+                </Text>
+                {item.is_clip_locked === 1 && <Text style={styles.lockBadge}>🔒 Locked</Text>}
+              </View>
+            )}
             {item.memory_note ? (
               <Text style={styles.note}>{item.memory_note}</Text>
             ) : (
@@ -253,6 +463,66 @@ export default function VaultScreen() {
             </Text>
           </Pressable>
         </View>
+
+        {BRAND.features.keepsakeV11 && (
+          <View style={styles.keepsakeActions}>
+            <Pressable
+              style={styles.smallButton}
+              onPress={() => setEditingId(editing ? null : item.id)}
+            >
+              <Text style={styles.smallButtonText}>{editing ? 'Done' : 'Edit mood'}</Text>
+            </Pressable>
+            <Pressable
+              style={styles.smallButton}
+              onPress={() => void onToggleLock(item)}
+              accessibilityLabel={item.is_clip_locked === 1 ? 'Unlock clip' : 'Lock clip from Shake-to-Play'}
+            >
+              <Text style={styles.smallButtonText}>
+                {item.is_clip_locked === 1 ? 'Unlock' : 'Lock from shake'}
+              </Text>
+            </Pressable>
+          </View>
+        )}
+
+        {editing && (
+          <View style={styles.editor}>
+            <Text style={styles.editorLabel}>Mood</Text>
+            <View style={styles.editorChips}>
+              {MOOD_TAGS.map((mood) => {
+                const selected = item.mood_tag === mood;
+                return (
+                  <Pressable
+                    key={mood}
+                    style={[styles.editorChip, selected && styles.editorChipActive]}
+                    onPress={() => void onChangeMood(item, mood)}
+                  >
+                    <Text style={[styles.editorChipText, selected && styles.editorChipTextActive]}>
+                      {MOOD_TAG_META[mood].emoji} {MOOD_TAG_META[mood].label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.editorLabel}>Time of day</Text>
+            <View style={styles.editorChips}>
+              {TIME_OF_DAY_TAGS.map((tag) => {
+                const selected = item.time_of_day_tag === tag;
+                return (
+                  <Pressable
+                    key={tag}
+                    style={[styles.editorChip, selected && styles.editorChipActive]}
+                    onPress={() => void onChangeTimeOfDay(item, tag)}
+                  >
+                    <Text style={[styles.editorChipText, selected && styles.editorChipTextActive]}>
+                      {tag}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
+
         {(canRetry || item.transfer_state === 'failed') && (
           <View style={styles.actionsRow}>
             {canRetry && (
@@ -322,9 +592,110 @@ export default function VaultScreen() {
         disabled={playableInTab.length === 0}
       >
         <Text style={styles.playAllText}>
-          {playAllActive ? STRINGS.stop : `${STRINGS.playAll} (${playableInTab.length})`}
+          {playAllActive
+            ? STRINGS.stop
+            : `${BRAND.features.keepsakeV11 ? 'Smart shuffle' : STRINGS.playAll} (${playableInTab.length})`}
         </Text>
       </Pressable>
+
+      {BRAND.features.keepsakeV11 && (
+        <View style={styles.sleepPanel}>
+          <View style={styles.sleepHeader}>
+            <Text style={styles.sleepTitle}>
+              Sleep Audio Queue{sleepQueueActive ? ' · playing' : ''}
+            </Text>
+            <Pressable
+              style={[styles.sleepStart, sleepQueueActive && styles.sleepStartActive]}
+              onPress={() => void startSleepQueue()}
+              disabled={clips.filter(isPlayable).length === 0}
+            >
+              <Text style={styles.sleepStartText}>
+                {sleepQueueActive ? 'Stop' : 'Start'}
+              </Text>
+            </Pressable>
+          </View>
+          <View style={styles.stepperRow}>
+            <Text style={styles.sleepLabel}>Pause gap</Text>
+            <View style={styles.stepper}>
+              <Pressable
+                style={styles.stepButton}
+                onPress={() =>
+                  void updatePrefs({
+                    sleepPauseGapSec: clampInt(prefs.sleepPauseGapSec - 1, 1, 30, 2),
+                  })
+                }
+                accessibilityLabel="Decrease pause gap"
+              >
+                <Text style={styles.stepButtonText}>−</Text>
+              </Pressable>
+              <Text style={styles.stepperValue}>{prefs.sleepPauseGapSec}s</Text>
+              <Pressable
+                style={styles.stepButton}
+                onPress={() =>
+                  void updatePrefs({
+                    sleepPauseGapSec: clampInt(prefs.sleepPauseGapSec + 1, 1, 30, 2),
+                  })
+                }
+                accessibilityLabel="Increase pause gap"
+              >
+                <Text style={styles.stepButtonText}>+</Text>
+              </Pressable>
+            </View>
+          </View>
+          <View style={styles.stepperRow}>
+            <Text style={styles.sleepLabel}>Timer</Text>
+            <View style={styles.timerChips}>
+              {SLEEP_TIMER_OPTIONS_MIN.map((minutes) => {
+                const selected = prefs.sleepTimerMinutes === minutes;
+                return (
+                  <Pressable
+                    key={minutes}
+                    style={[styles.editorChip, selected && styles.editorChipActive]}
+                    onPress={() => void updatePrefs({ sleepTimerMinutes: minutes })}
+                  >
+                    <Text
+                      style={[
+                        styles.editorChipText,
+                        selected && styles.editorChipTextActive,
+                      ]}
+                    >
+                      {minutes === 0 ? 'Off' : `${minutes}m`}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+          <View style={styles.toggleRow}>
+            <Pressable
+              style={[styles.editorChip, prefs.sleepFadeOut && styles.editorChipActive]}
+              onPress={() => void updatePrefs({ sleepFadeOut: !prefs.sleepFadeOut })}
+            >
+              <Text
+                style={[
+                  styles.editorChipText,
+                  prefs.sleepFadeOut && styles.editorChipTextActive,
+                ]}
+              >
+                30s fade {prefs.sleepFadeOut ? 'on' : 'off'}
+              </Text>
+            </Pressable>
+            <Pressable
+              style={[styles.editorChip, prefs.bedsideDim && styles.editorChipActive]}
+              onPress={() => void updatePrefs({ bedsideDim: !prefs.bedsideDim })}
+            >
+              <Text
+                style={[
+                  styles.editorChipText,
+                  prefs.bedsideDim && styles.editorChipTextActive,
+                ]}
+              >
+                Bedside Dim {prefs.bedsideDim ? 'on' : 'off'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
 
       <FlatList
         data={filtered}
@@ -345,89 +716,150 @@ export default function VaultScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 22, paddingTop: 34 },
-  header: { marginBottom: 20 },
-  brand: {
-    color: '#C89D72',
-    fontSize: 13,
-    letterSpacing: 2,
-    textTransform: 'uppercase',
-  },
-  title: { color: '#F2F0E8', fontSize: 26, fontWeight: '600', marginTop: 4 },
-  tabs: {
-    flexDirection: 'row',
-    backgroundColor: '#171D19',
-    borderRadius: 14,
-    padding: 5,
-    gap: 4,
-  },
-  tab: { flex: 1, paddingVertical: 11, borderRadius: 10, alignItems: 'center' },
-  tabActive: { backgroundColor: '#2B342F' },
-  tabText: { color: '#AAB4AA', fontSize: 14, fontWeight: '600' },
-  tabTextActive: { color: '#F2F0E8' },
-  playAll: {
-    marginTop: 12,
-    backgroundColor: '#C89D72',
-    borderRadius: 12,
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  playAllActive: { backgroundColor: '#8a6a4a' },
-  playAllText: { color: '#101513', fontWeight: '700', fontSize: 15 },
-  listContent: { paddingTop: 14, paddingBottom: 32, gap: 12 },
-  card: {
-    backgroundColor: '#19201C',
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#303A34',
-  },
-  cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  playButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#2B342F',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  playIcon: { color: '#C89D72', fontSize: 16 },
-  cardMeta: { flex: 1, gap: 4 },
-  tagRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  contextTag: { color: '#C89D72', fontSize: 12, fontWeight: '700', textTransform: 'uppercase' },
-  duration: { color: '#AAB4AA', fontSize: 12 },
-  when: { color: '#737F74', fontSize: 12 },
-  note: { color: '#F2F0E8', fontSize: 15, lineHeight: 20 },
-  noteEmpty: { color: '#737F74', fontSize: 13, fontStyle: 'italic' },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
-  badge: {
-    fontSize: 11,
-    fontWeight: '700',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    overflow: 'hidden',
-  },
-  badge_ok: { color: '#8EB79A', backgroundColor: '#25382D' },
-  badge_wait: { color: '#C89D72', backgroundColor: '#2b241a' },
-  badge_warn: { color: '#ffd27a', backgroundColor: '#302816' },
-  badge_bad: { color: '#E29A8F', backgroundColor: '#321c1c' },
-  played: { color: '#737F74', fontSize: 11 },
-  star: { padding: 2 },
-  starText: { color: '#737F74', fontSize: 22 },
-  starOn: { color: '#C89D72' },
-  actionsRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
-  smallButton: {
-    backgroundColor: '#2B342F',
-    borderRadius: 9,
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-  },
-  smallDanger: { backgroundColor: '#3a2222' },
-  smallButtonText: { color: '#F2F0E8', fontSize: 13, fontWeight: '600' },
-  deleteLink: { alignSelf: 'flex-end', marginTop: 8 },
-  deleteLinkText: { color: '#AAB4AA', fontSize: 12 },
-  empty: { color: '#AAB4AA', fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 32 },
-  disabled: { opacity: 0.4 },
-});
+const makeStyles = (colors: Palette, headingFont?: string) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: colors.bg, paddingHorizontal: 22, paddingTop: 34 },
+    header: { marginBottom: 16 },
+    brand: {
+      color: colors.accent,
+      fontSize: 13,
+      letterSpacing: 2,
+      textTransform: 'uppercase',
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    title: {
+      color: colors.textPrimary,
+      fontSize: 26,
+      fontWeight: '600',
+      marginTop: 4,
+      ...(headingFont ? { fontFamily: headingFont } : {}),
+    },
+    tabs: {
+      flexDirection: 'row',
+      backgroundColor: colors.surface,
+      borderRadius: 14,
+      padding: 5,
+      gap: 4,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    tab: { flex: 1, paddingVertical: 11, borderRadius: 10, alignItems: 'center' },
+    tabActive: { backgroundColor: colors.surfaceRaised },
+    tabText: { color: colors.textSecondary, fontSize: 14, fontWeight: '600' },
+    tabTextActive: { color: colors.textPrimary },
+    playAll: {
+      marginTop: 10,
+      backgroundColor: colors.accent,
+      borderRadius: 12,
+      paddingVertical: 12,
+      alignItems: 'center',
+    },
+    playAllActive: { opacity: 0.75 },
+    playAllText: { color: colors.onAccent, fontWeight: '700', fontSize: 15 },
+    sleepPanel: {
+      marginTop: 10,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+      padding: 12,
+      gap: 8,
+    },
+    sleepHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    sleepTitle: { color: colors.textPrimary, fontSize: 13, fontWeight: '700', flex: 1 },
+    sleepStart: {
+      borderRadius: 999,
+      paddingHorizontal: 14,
+      paddingVertical: 6,
+      backgroundColor: colors.accent,
+    },
+    sleepStartActive: { backgroundColor: colors.danger },
+    sleepStartText: { color: colors.onAccent, fontSize: 12, fontWeight: '700' },
+    sleepLabel: { color: colors.textSecondary, fontSize: 12 },
+    stepperRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+    stepper: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    stepButton: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surfaceRaised,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    stepButtonText: { color: colors.textPrimary, fontSize: 16, fontWeight: '700', lineHeight: 18 },
+    stepperValue: { color: colors.textPrimary, fontSize: 13, fontWeight: '600', minWidth: 28, textAlign: 'center' },
+    timerChips: { flexDirection: 'row', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' },
+    toggleRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+    listContent: { paddingTop: 12, paddingBottom: 32, gap: 12 },
+    card: { padding: 16 },
+    cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+    playButton: {
+      width: 42,
+      height: 42,
+      borderRadius: 21,
+      backgroundColor: colors.surfaceRaised,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    playIcon: { color: colors.accent, fontSize: 16 },
+    cardMeta: { flex: 1, gap: 4 },
+    tagRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+    contextTag: { color: colors.accent, fontSize: 12, fontWeight: '700', textTransform: 'uppercase' },
+    duration: { color: colors.textSecondary, fontSize: 12 },
+    when: { color: colors.textMuted, fontSize: 12 },
+    keepsakeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+    moodBadge: {
+      color: colors.textPrimary,
+      backgroundColor: colors.accentSoft,
+      borderRadius: 999,
+      overflow: 'hidden',
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      fontSize: 11,
+      fontWeight: '600',
+    },
+    lockBadge: { color: colors.warning, fontSize: 11, fontWeight: '600' },
+    note: { color: colors.textPrimary, fontSize: 15, lineHeight: 20 },
+    noteEmpty: { color: colors.textMuted, fontSize: 13, fontStyle: 'italic' },
+    statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
+    played: { color: colors.textMuted, fontSize: 11 },
+    star: { padding: 2 },
+    starText: { color: colors.textMuted, fontSize: 22 },
+    starOn: { color: colors.accent },
+    keepsakeActions: { flexDirection: 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' },
+    editor: {
+      marginTop: 10,
+      paddingTop: 10,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+      gap: 6,
+    },
+    editorLabel: { color: colors.textSecondary, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
+    editorChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    editorChip: {
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceRaised,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+    },
+    editorChipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+    editorChipText: { color: colors.textSecondary, fontSize: 11, fontWeight: '600' },
+    editorChipTextActive: { color: colors.onAccent },
+    actionsRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
+    smallButton: {
+      backgroundColor: colors.surfaceRaised,
+      borderRadius: 9,
+      paddingVertical: 8,
+      paddingHorizontal: 14,
+    },
+    smallDanger: { backgroundColor: colors.danger },
+    smallButtonText: { color: colors.textPrimary, fontSize: 13, fontWeight: '600' },
+    deleteLink: { alignSelf: 'flex-end', marginTop: 8 },
+    deleteLinkText: { color: colors.textSecondary, fontSize: 12 },
+    empty: { color: colors.textSecondary, fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 32 },
+    disabled: { opacity: 0.4 },
+  });
