@@ -26,7 +26,20 @@ jobs:
         run: npm run typecheck
       - name: Test mobile
         working-directory: apps/mobile
-        run: npm test
+        run: |
+          node -v
+          npx jest --json --outputFile=/tmp/jest-results.json || code=$?
+          if [ "${code:-0}" -ne 0 ] && [ -f /tmp/jest-results.json ]; then
+            node - <<'NODE'
+          const r = require('/tmp/jest-results.json');
+          for (const suite of r.testResults.filter(s => s.status === 'failed')) {
+            const msgs = suite.assertionResults.filter(a => a.status === 'failed').map(a => a.fullName + ': ' + (a.failureMessages || []).join(' ').slice(0, 300));
+            const msg = msgs.length ? msgs.join(' | ') : (suite.message || 'suite failed').slice(0, 400);
+            console.log(`::error title=${suite.name.split('/').pop()}::${msg.replace(/\n/g, ' ')}`);
+          }
+          NODE
+          fi
+          exit ${code:-0}
 
   build-and-verify-16kb:
     needs: verify-tests
