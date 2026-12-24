@@ -11,12 +11,13 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File } from 'expo-file-system';
 import * as Linking from 'expo-linking';
 import { ArshbakError } from '../backup/arshbak';
 import { BRAND } from '../branding/brand.config';
 import { STRINGS } from '../i18n/en';
 import { runtime } from '../services/runtime';
+import { SurfaceCard } from '../components/SurfaceCard';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -70,7 +71,7 @@ export default function SettingsScreen({
     ledger50k: boolean;
   }>({ count: 0, warn20k: false, ledger50k: false });
   const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState<'reclaim' | 'clear' | null>(null);
+  const [confirm, setConfirm] = useState<'reclaim' | 'clear' | 'relink' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -137,10 +138,20 @@ export default function SettingsScreen({
   const onExport = async () => {
     if (!checkPassword()) return;
     await run('export', async () => {
+      // Pick the destination folder first (Android SAF) so canceling avoids
+      // running 600k PBKDF2 iterations and backups survive uninstall.
+      let targetDir: Directory;
+      try {
+        targetDir = await Directory.pickDirectoryAsync();
+      } catch {
+        return 'Export canceled.';
+      }
+      // Let the ActivityIndicator paint before synchronous PBKDF2 (600k iterations).
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
       const { fileName, bytes } = await runtime.exportBackup(password);
-      const file = new File(Paths.document, fileName);
-      await file.write(bytes);
-      return `Encrypted backup saved to app documents as ${fileName} (${formatBytes(bytes.byteLength)}).`;
+      const outFile = targetDir.createFile(fileName, 'application/octet-stream');
+      await outFile.write(bytes);
+      return `Encrypted backup saved as ${fileName} (${formatBytes(bytes.byteLength)}).`;
     });
   };
 
@@ -150,12 +161,15 @@ export default function SettingsScreen({
       const picked = await File.pickFileAsync({ multipleFiles: false });
       if (picked.canceled || !picked.result) return;
       const bytes = await picked.result.bytes();
+      // Let the ActivityIndicator paint before synchronous PBKDF2 (600k iterations).
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
       const res = await runtime.restoreBackup(bytes, password);
       return `Restored ${res.restoredClips} clips and ${res.tombstones} tombstones.`;
     });
   };
 
   const onRelink = async () => {
+    setConfirm(null);
     await run('relink', async () => {
       const res = await runtime.relink();
       if (onRelinkRequested) {
@@ -173,7 +187,7 @@ export default function SettingsScreen({
       <Text style={styles.brand}>{BRAND.displayName}</Text>
       <Text style={styles.title}>{STRINGS.navSettings}</Text>
 
-      <View style={styles.card}>
+      <SurfaceCard style={styles.card}>
         <Text style={styles.cardTitle}>Audio storage</Text>
         <Text style={styles.meterValue}>
           {formatBytes(audioBytes)}{' '}
@@ -192,9 +206,9 @@ export default function SettingsScreen({
           Only your app-private audio clips are counted. Clips stay on this phone until you delete
           them or opt in to reclaiming older audio.
         </Text>
-      </View>
+      </SurfaceCard>
 
-      <View style={styles.card}>
+      <SurfaceCard style={styles.card}>
         <Text style={styles.cardTitle}>Pairing</Text>
         <View style={styles.row}>
           <Text style={styles.rowLabel}>You</Text>
@@ -210,19 +224,44 @@ export default function SettingsScreen({
             {snap.demoMode ? 'Solo Demo (offline)' : snap.verified ? 'Verified' : 'Not verified'}
           </Text>
         </View>
-        <Pressable
-          style={[styles.button, styles.secondary]}
-          onPress={() => void onRelink()}
-          disabled={busy || snap.demoMode}
-        >
-          <Text style={styles.buttonText}>Relink to a new phone</Text>
-        </Pressable>
+        {confirm === 'relink' ? (
+          <>
+            <Text style={styles.caption}>
+              Revoke the current room and generate a new 15-minute QR code? Your partner will need
+              to scan the new QR to reconnect. Your Vault clips stay intact.
+            </Text>
+            <View style={styles.buttonRow}>
+              <Pressable
+                style={[styles.button, styles.danger, styles.flex]}
+                onPress={() => void onRelink()}
+                disabled={busy}
+              >
+                <Text style={styles.buttonText}>Confirm Relink</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.button, styles.secondary, styles.flex]}
+                onPress={() => setConfirm(null)}
+                disabled={busy}
+              >
+                <Text style={styles.buttonText}>Cancel</Text>
+              </Pressable>
+            </View>
+          </>
+        ) : (
+          <Pressable
+            style={[styles.button, styles.secondary]}
+            onPress={() => setConfirm('relink')}
+            disabled={busy || snap.demoMode}
+          >
+            <Text style={styles.buttonText}>Relink to a new phone</Text>
+          </Pressable>
+        )}
         <Text style={styles.caption}>
           Revokes the old room, keeps every clip in your Vault, and shows a fresh 15-minute QR.
         </Text>
-      </View>
+      </SurfaceCard>
 
-      <View style={styles.card}>
+      <SurfaceCard style={styles.card}>
         <Text style={styles.cardTitle}>Encrypted backup</Text>
         <Text style={styles.caption}>
           Password must be at least 10 characters. Backups are encrypted with AES-256-GCM and
@@ -250,9 +289,9 @@ export default function SettingsScreen({
             <Text style={styles.buttonText}>Restore .arshbak</Text>
           </Pressable>
         </View>
-      </View>
+      </SurfaceCard>
 
-      <View style={styles.card}>
+      <SurfaceCard style={styles.card}>
         <Text style={styles.cardTitle}>Storage maintenance</Text>
         {confirm === 'reclaim' ? (
           <>
@@ -299,9 +338,9 @@ export default function SettingsScreen({
             <Text style={styles.buttonText}>Clear Local Jar (keeps pairing)</Text>
           </Pressable>
         )}
-      </View>
+      </SurfaceCard>
 
-      {busy && <ActivityIndicator color="#f2b880" style={styles.spinner} />}
+      {busy && <ActivityIndicator color="#C89D72" style={styles.spinner} />}
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {status ? <Text style={styles.status}>{status}</Text> : null}
 
@@ -330,54 +369,54 @@ export default function SettingsScreen({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0F1115' },
-  content: { paddingHorizontal: 20, paddingTop: 48, paddingBottom: 40 },
-  brand: { color: '#f2b880', fontSize: 13, letterSpacing: 2, textTransform: 'uppercase' },
-  title: { color: '#f5f1ea', fontSize: 26, fontWeight: '600', marginTop: 4, marginBottom: 18 },
+  root: { flex: 1, backgroundColor: '#101513' },
+  content: { paddingHorizontal: 22, paddingTop: 34, paddingBottom: 44 },
+  brand: { color: '#C89D72', fontSize: 13, letterSpacing: 2, textTransform: 'uppercase' },
+  title: { color: '#F2F0E8', fontSize: 26, fontWeight: '600', marginTop: 4, marginBottom: 18 },
   card: {
-    backgroundColor: '#151922',
-    borderRadius: 14,
-    padding: 16,
+    backgroundColor: '#19201C',
+    borderRadius: 18,
+    padding: 18,
     borderWidth: 1,
-    borderColor: '#222835',
-    marginBottom: 14,
+    borderColor: '#303A34',
+    marginBottom: 16,
     gap: 10,
   },
-  cardTitle: { color: '#f5f1ea', fontSize: 16, fontWeight: '600' },
-  meterValue: { color: '#f5f1ea', fontSize: 20, fontWeight: '700' },
-  meterMuted: { color: '#a8adb8', fontSize: 12, fontWeight: '400' },
-  meterTrack: { height: 10, borderRadius: 999, backgroundColor: '#2a2f3a', overflow: 'hidden' },
-  meterFill: { height: '100%', backgroundColor: '#f2b880' },
-  meterFillHigh: { backgroundColor: '#ff8a8a' },
-  caption: { color: '#a8adb8', fontSize: 13, lineHeight: 19 },
+  cardTitle: { color: '#F2F0E8', fontSize: 16, fontWeight: '600' },
+  meterValue: { color: '#F2F0E8', fontSize: 20, fontWeight: '700' },
+  meterMuted: { color: '#AAB4AA', fontSize: 12, fontWeight: '400' },
+  meterTrack: { height: 10, borderRadius: 999, backgroundColor: '#2B342F', overflow: 'hidden' },
+  meterFill: { height: '100%', backgroundColor: '#C89D72' },
+  meterFillHigh: { backgroundColor: '#E29A8F' },
+  caption: { color: '#AAB4AA', fontSize: 13, lineHeight: 19 },
   row: { flexDirection: 'row', justifyContent: 'space-between' },
-  rowLabel: { color: '#a8adb8', fontSize: 14 },
-  rowValue: { color: '#f5f1ea', fontSize: 14, fontWeight: '600' },
+  rowLabel: { color: '#AAB4AA', fontSize: 14 },
+  rowValue: { color: '#F2F0E8', fontSize: 14, fontWeight: '600' },
   input: {
-    borderColor: '#2a2f3a',
+    borderColor: '#2B342F',
     borderWidth: 1,
     borderRadius: 10,
-    color: '#f5f1ea',
+    color: '#F2F0E8',
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
   button: {
-    backgroundColor: '#f2b880',
+    backgroundColor: '#C89D72',
     borderRadius: 10,
     paddingVertical: 12,
     paddingHorizontal: 14,
     alignItems: 'center',
   },
-  secondary: { backgroundColor: '#222835' },
+  secondary: { backgroundColor: '#303A34' },
   danger: { backgroundColor: '#7a2e2e' },
   buttonRow: { flexDirection: 'row', gap: 10 },
   flex: { flex: 1 },
-  buttonText: { color: '#f5f1ea', fontSize: 14, fontWeight: '600', textAlign: 'center' },
+  buttonText: { color: '#F2F0E8', fontSize: 14, fontWeight: '600', textAlign: 'center' },
   spinner: { marginVertical: 8 },
   error: { color: '#ff9b9b', fontSize: 13, marginBottom: 10 },
   status: { color: '#9fd8a8', fontSize: 13, marginBottom: 10 },
   notice: { backgroundColor: '#2b241a', borderRadius: 12, padding: 12, marginBottom: 14 },
-  noticeText: { color: '#f5d7b8', fontSize: 13, lineHeight: 18 },
+  noticeText: { color: '#E8CDAE', fontSize: 13, lineHeight: 18 },
   refresh: { alignSelf: 'center', paddingVertical: 10, paddingHorizontal: 16 },
-  refreshText: { color: '#f2b880', fontSize: 14, fontWeight: '600' },
+  refreshText: { color: '#C89D72', fontSize: 14, fontWeight: '600' },
 });

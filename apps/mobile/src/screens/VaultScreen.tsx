@@ -15,6 +15,8 @@ import { STRINGS } from '../i18n/en';
 import { PlaybackController, type PlayableClip } from '../services/audio';
 import { runtime } from '../services/runtime';
 import type { ClipRow } from '../types/models';
+import { SurfaceCard } from '../components/SurfaceCard';
+import { StatusBadge, type ClipStatus } from '../components/StatusBadge';
 
 type Tab = 'received' | 'sent' | 'favorites';
 
@@ -45,6 +47,15 @@ function statusLabel(clip: ClipRow): { text: string; tone: 'ok' | 'wait' | 'warn
     default:
       return { text: 'Waiting', tone: 'wait' };
   }
+}
+
+function badgeStatus(text: string): ClipStatus {
+  if (text.startsWith('Delivered')) return 'Delivered';
+  if (text.startsWith('Sending')) return 'Sending';
+  if (text.startsWith('Failed')) return 'Failed';
+  if (text.startsWith('Missing')) return 'Missing';
+  if (text.startsWith('Reclaimed')) return 'Reclaimed';
+  return 'Queued';
 }
 
 function formatDuration(ms: number): string {
@@ -205,7 +216,7 @@ export default function VaultScreen() {
     const canRetry =
       item.direction === 'sent' && item.transfer_state === 'failed' && item.audio_state === 'present';
     return (
-      <View style={styles.card}>
+      <SurfaceCard style={styles.card}>
         <View style={styles.cardTop}>
           <Pressable
             style={[styles.playButton, !playable && styles.disabled]}
@@ -226,7 +237,7 @@ export default function VaultScreen() {
               <Text style={styles.noteEmpty}>No note</Text>
             )}
             <View style={styles.statusRow}>
-              <Text style={[styles.badge, styles[`badge_${status.tone}`]]}>{status.text}</Text>
+              <StatusBadge status={badgeStatus(status.text)} />
               {item.played_count > 0 && (
                 <Text style={styles.played}>Played {item.played_count}×</Text>
               )}
@@ -272,7 +283,7 @@ export default function VaultScreen() {
             <Text style={styles.deleteLinkText}>{STRINGS.delete}</Text>
           </Pressable>
         )}
-      </View>
+      </SurfaceCard>
     );
   };
 
@@ -335,60 +346,60 @@ export default function VaultScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, paddingHorizontal: 20, paddingTop: 48 },
-  header: { marginBottom: 16 },
+  root: { flex: 1, paddingHorizontal: 22, paddingTop: 34 },
+  header: { marginBottom: 20 },
   brand: {
-    color: '#f2b880',
+    color: '#C89D72',
     fontSize: 13,
     letterSpacing: 2,
     textTransform: 'uppercase',
   },
-  title: { color: '#f5f1ea', fontSize: 26, fontWeight: '600', marginTop: 4 },
+  title: { color: '#F2F0E8', fontSize: 26, fontWeight: '600', marginTop: 4 },
   tabs: {
     flexDirection: 'row',
-    backgroundColor: '#151922',
-    borderRadius: 12,
-    padding: 4,
+    backgroundColor: '#171D19',
+    borderRadius: 14,
+    padding: 5,
     gap: 4,
   },
-  tab: { flex: 1, paddingVertical: 10, borderRadius: 9, alignItems: 'center' },
-  tabActive: { backgroundColor: '#2a2f3a' },
-  tabText: { color: '#a8adb8', fontSize: 14, fontWeight: '600' },
-  tabTextActive: { color: '#f5f1ea' },
+  tab: { flex: 1, paddingVertical: 11, borderRadius: 10, alignItems: 'center' },
+  tabActive: { backgroundColor: '#2B342F' },
+  tabText: { color: '#AAB4AA', fontSize: 14, fontWeight: '600' },
+  tabTextActive: { color: '#F2F0E8' },
   playAll: {
     marginTop: 12,
-    backgroundColor: '#f2b880',
+    backgroundColor: '#C89D72',
     borderRadius: 12,
     paddingVertical: 12,
     alignItems: 'center',
   },
   playAllActive: { backgroundColor: '#8a6a4a' },
-  playAllText: { color: '#0F1115', fontWeight: '700', fontSize: 15 },
+  playAllText: { color: '#101513', fontWeight: '700', fontSize: 15 },
   listContent: { paddingTop: 14, paddingBottom: 32, gap: 12 },
   card: {
-    backgroundColor: '#151922',
-    borderRadius: 14,
-    padding: 14,
+    backgroundColor: '#19201C',
+    borderRadius: 18,
+    padding: 16,
     borderWidth: 1,
-    borderColor: '#222835',
+    borderColor: '#303A34',
   },
   cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   playButton: {
     width: 42,
     height: 42,
     borderRadius: 21,
-    backgroundColor: '#2a2f3a',
+    backgroundColor: '#2B342F',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  playIcon: { color: '#f2b880', fontSize: 16 },
+  playIcon: { color: '#C89D72', fontSize: 16 },
   cardMeta: { flex: 1, gap: 4 },
   tagRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  contextTag: { color: '#f2b880', fontSize: 12, fontWeight: '700', textTransform: 'uppercase' },
-  duration: { color: '#a8adb8', fontSize: 12 },
-  when: { color: '#5d6472', fontSize: 12 },
-  note: { color: '#f5f1ea', fontSize: 15, lineHeight: 20 },
-  noteEmpty: { color: '#5d6472', fontSize: 13, fontStyle: 'italic' },
+  contextTag: { color: '#C89D72', fontSize: 12, fontWeight: '700', textTransform: 'uppercase' },
+  duration: { color: '#AAB4AA', fontSize: 12 },
+  when: { color: '#737F74', fontSize: 12 },
+  note: { color: '#F2F0E8', fontSize: 15, lineHeight: 20 },
+  noteEmpty: { color: '#737F74', fontSize: 13, fontStyle: 'italic' },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
   badge: {
     fontSize: 11,
@@ -398,25 +409,25 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     overflow: 'hidden',
   },
-  badge_ok: { color: '#6fcf97', backgroundColor: '#1d2a24' },
-  badge_wait: { color: '#f2b880', backgroundColor: '#2b241a' },
+  badge_ok: { color: '#8EB79A', backgroundColor: '#25382D' },
+  badge_wait: { color: '#C89D72', backgroundColor: '#2b241a' },
   badge_warn: { color: '#ffd27a', backgroundColor: '#302816' },
-  badge_bad: { color: '#ff8a8a', backgroundColor: '#321c1c' },
-  played: { color: '#5d6472', fontSize: 11 },
+  badge_bad: { color: '#E29A8F', backgroundColor: '#321c1c' },
+  played: { color: '#737F74', fontSize: 11 },
   star: { padding: 2 },
-  starText: { color: '#5d6472', fontSize: 22 },
-  starOn: { color: '#f2b880' },
+  starText: { color: '#737F74', fontSize: 22 },
+  starOn: { color: '#C89D72' },
   actionsRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
   smallButton: {
-    backgroundColor: '#2a2f3a',
+    backgroundColor: '#2B342F',
     borderRadius: 9,
     paddingVertical: 8,
     paddingHorizontal: 14,
   },
   smallDanger: { backgroundColor: '#3a2222' },
-  smallButtonText: { color: '#f5f1ea', fontSize: 13, fontWeight: '600' },
+  smallButtonText: { color: '#F2F0E8', fontSize: 13, fontWeight: '600' },
   deleteLink: { alignSelf: 'flex-end', marginTop: 8 },
-  deleteLinkText: { color: '#a8adb8', fontSize: 12 },
-  empty: { color: '#a8adb8', fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 32 },
+  deleteLinkText: { color: '#AAB4AA', fontSize: 12 },
+  empty: { color: '#AAB4AA', fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 32 },
   disabled: { opacity: 0.4 },
 });

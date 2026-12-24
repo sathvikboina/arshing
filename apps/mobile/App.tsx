@@ -15,6 +15,7 @@ import PairingScreen from './src/screens/PairingScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import VaultScreen from './src/screens/VaultScreen';
 import { runtime } from './src/services/runtime';
+import { colors } from './src/theme/tokens';
 
 type Tab = 'home' | 'vault' | 'settings';
 
@@ -47,7 +48,7 @@ export default function App() {
       {boot === 'loading' && (
         <View style={styles.loading}>
           <Text style={styles.brand}>{BRAND.displayName}</Text>
-          <ActivityIndicator color="#f2b880" />
+          <ActivityIndicator color="#C89D72" />
           <Text style={styles.loadingText}>Opening your private jar…</Text>
         </View>
       )}
@@ -83,6 +84,9 @@ export default function App() {
                 key={key}
                 style={[styles.navItem, tab === key && styles.navItemActive]}
                 onPress={() => setTab(key)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: tab === key }}
+                accessibilityLabel={label}
               >
                 <Text style={[styles.navText, tab === key && styles.navTextActive]}>{label}</Text>
               </Pressable>
@@ -95,29 +99,29 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0F1115' },
+  root: { flex: 1, backgroundColor: colors.bg },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14 },
-  brand: { color: '#f2b880', fontSize: 15, letterSpacing: 2, textTransform: 'uppercase' },
-  loadingText: { color: '#a8adb8', fontSize: 13 },
+  brand: { color: colors.accent, fontSize: 15, letterSpacing: 2, textTransform: 'uppercase' },
+  loadingText: { color: colors.textSecondary, fontSize: 13 },
   main: { flex: 1 },
   content: { flex: 1 },
   nav: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    borderTopColor: '#222835',
-    backgroundColor: '#12151c',
-    paddingHorizontal: 12,
-    paddingTop: 8,
-    paddingBottom: 12,
+    borderTopColor: '#303A34',
+    backgroundColor: '#151B17',
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 10,
     gap: 8,
   },
   navItem: {
     flex: 1,
     alignItems: 'center',
-    paddingVertical: 10,
-    borderRadius: 10,
+    paddingVertical: 11,
+    borderRadius: 13,
   },
-  navItemActive: { backgroundColor: '#222835' },
-  navText: { color: '#7b8290', fontSize: 13, fontWeight: '600' },
-  navTextActive: { color: '#f2b880' },
+  navItemActive: { backgroundColor: '#263129' },
+  navText: { color: '#89958A', fontSize: 13, fontWeight: '500' },
+  navTextActive: { color: '#C89D72' },
 });

@@ -47,6 +47,8 @@ import {
   deriveSignalingKey,
 } from '../utils/crypto';
 import { buildPairingLink, parsePairingLink } from '../utils/pairingLink';
+import { SurfaceCard } from '../components/SurfaceCard';
+import { colors } from '../theme/tokens';
 
 type Phase = 'choose' | 'awaiting' | 'scanning' | 'safety' | 'verified' | 'mismatch' | 'demo';
 
@@ -155,6 +157,9 @@ export default function PairingScreen({
       signalingKey,
       onSignal: async (body) => {
         await session?.handleSignal(body);
+      },
+      onPresence: (partnerOnline) => {
+        if (partnerOnline) void sessionRef.current?.reofferIfIdle();
       },
     });
     signalingRef.current = signaling;
@@ -310,7 +315,9 @@ export default function PairingScreen({
 
   useEffect(() => {
     const onUrl = (event: { url: string }) => {
-      if (parsePairingLink(event.url).ok) void handleInviteLink(event.url);
+      if (parsePairingLink(event.url).ok && phaseRef.current === 'choose') {
+        void handleInviteLink(event.url);
+      }
     };
     const sub = Linking.addEventListener('url', onUrl);
     void Linking.getInitialURL().then((url) => {
@@ -386,9 +393,16 @@ export default function PairingScreen({
         const status = await pollPairingStatus();
         if (stopped) return;
         if (status.state === 'paired') {
+          const roomId = await Keystore.getRoomId();
+          if (!roomId) {
+            stopped = true;
+            setAwaiting(null);
+            setPhase('choose');
+            return;
+          }
           stopped = true;
           setAwaiting(null);
-          await enterSafetyPhase(await Keystore.getRoomId() ?? '');
+          await enterSafetyPhase(roomId);
           await startSession();
         } else if (status.state === 'revoked') {
           stopped = true;
@@ -495,7 +509,7 @@ export default function PairingScreen({
       <Text style={styles.title}>{BRAND.displayName}</Text>
 
       {phase === 'choose' && (
-        <View style={styles.section}>
+        <SurfaceCard style={styles.section}>
           <Text style={styles.heading}>{STRINGS.pairTitle}</Text>
           <Text style={styles.label}>Your name</Text>
           <TextInput
@@ -524,7 +538,7 @@ export default function PairingScreen({
               </Pressable>
             </>
           )}
-        </View>
+        </SurfaceCard>
       )}
 
       {phase === 'awaiting' && awaiting && (
@@ -561,10 +575,10 @@ export default function PairingScreen({
               />
             </View>
           ) : (
-            <ActivityIndicator color="#f2b880" />
+            <ActivityIndicator color="#C89D72" />
           )}
           {error ? <Text style={styles.error}>{error}</Text> : null}
-          {busy ? <ActivityIndicator color="#f2b880" /> : null}
+          {busy ? <ActivityIndicator color="#C89D72" /> : null}
           <Pressable
             style={[styles.button, styles.secondary]}
             onPress={() => {
@@ -579,10 +593,10 @@ export default function PairingScreen({
       )}
 
       {phase === 'safety' && safety && (
-        <View style={styles.section}>
+        <SurfaceCard style={styles.section}>
           <Text style={styles.heading}>{STRINGS.safetyTitle}</Text>
           <Text style={styles.code}>{safetyDisplay}</Text>
-          <Text style={styles.instruction}>{STRINGS.safetyInstruction}</Text>
+          <Text style={styles.instruction}>Confirm this code with your partner out loud before unlocking voice clips.</Text>
           <Text style={styles.hint}>
             {safety.channelOpen ? 'Channel: open' : 'Channel: connecting…'} ·{' '}
             {safety.localState === 'local_confirmed' || safety.localState === 'verified'
@@ -598,7 +612,7 @@ export default function PairingScreen({
           <Pressable style={[styles.button, styles.danger]} onPress={onCodesMismatch} disabled={busy}>
             <Text style={styles.buttonText}>{STRINGS.codesMismatch}</Text>
           </Pressable>
-        </View>
+        </SurfaceCard>
       )}
 
       {phase === 'verified' && (
@@ -636,44 +650,44 @@ export default function PairingScreen({
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0F1115' },
+  root: { flex: 1, backgroundColor: colors.bg },
   content: { padding: 24, paddingTop: 64, paddingBottom: 48 },
-  title: { color: '#f2b880', fontSize: 15, letterSpacing: 2, textTransform: 'uppercase', marginBottom: 24 },
-  section: { gap: 14 },
-  heading: { color: '#f5f1ea', fontSize: 24, fontWeight: '600' },
-  label: { color: '#a8adb8', fontSize: 13 },
+  title: { color: '#C89D72', fontSize: 15, letterSpacing: 2, textTransform: 'uppercase', marginBottom: 24 },
+  section: { gap: 14, marginTop: 12 },
+  heading: { color: '#F2F0E8', fontSize: 24, fontWeight: '600' },
+  label: { color: '#AAB4AA', fontSize: 13 },
   input: {
-    borderColor: '#2a2f3a',
+    borderColor: '#2B342F',
     borderWidth: 1,
     borderRadius: 10,
-    color: '#f5f1ea',
+    color: '#F2F0E8',
     paddingHorizontal: 14,
     paddingVertical: 10,
     fontSize: 16,
   },
   button: {
-    backgroundColor: '#f2b880',
+    backgroundColor: '#C89D72',
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: 'center',
   },
-  secondary: { backgroundColor: '#2a2f3a' },
-  ghost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: '#2a2f3a' },
+  secondary: { backgroundColor: '#2B342F' },
+  ghost: { backgroundColor: 'transparent', borderWidth: 1, borderColor: '#2B342F' },
   danger: { backgroundColor: '#8a3b3b' },
-  buttonText: { color: '#0F1115', fontWeight: '700', fontSize: 16 },
-  ghostText: { color: '#a8adb8', fontWeight: '600', fontSize: 15 },
-  error: { color: '#ff8a8a', fontSize: 14 },
+  buttonText: { color: '#101513', fontWeight: '700', fontSize: 16 },
+  ghostText: { color: '#AAB4AA', fontWeight: '600', fontSize: 15 },
+  error: { color: '#E29A8F', fontSize: 14 },
   qrBox: { alignSelf: 'center', padding: 16, backgroundColor: '#ffffff', borderRadius: 12 },
-  countdown: { color: '#f5f1ea', fontSize: 22, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  countdown: { color: '#F2F0E8', fontSize: 22, textAlign: 'center', fontVariant: ['tabular-nums'] },
   cameraBox: { height: 300, borderRadius: 16, overflow: 'hidden', backgroundColor: '#000' },
   code: {
-    color: '#f5f1ea',
+    color: '#F2F0E8',
     fontSize: 48,
     fontWeight: '700',
     letterSpacing: 6,
     textAlign: 'center',
     fontVariant: ['tabular-nums'],
   },
-  instruction: { color: '#a8adb8', fontSize: 15, lineHeight: 21 },
-  hint: { color: '#f2b880', fontSize: 13 },
+  instruction: { color: '#AAB4AA', fontSize: 15, lineHeight: 21 },
+  hint: { color: '#C89D72', fontSize: 13 },
 });

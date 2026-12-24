@@ -27,6 +27,7 @@ export const UI_MAX_RECORD_MS = 8_000;
 
 /** AAC-LC ~64 kbps mono .m4a. 8.5s * 64 kbps = ~68 KB, far below 256 KB cap. */
 export const RECORDING_OPTIONS: RecordingOptions = {
+  isMeteringEnabled: true,
   extension: '.m4a',
   sampleRate: 44_100,
   numberOfChannels: 1,

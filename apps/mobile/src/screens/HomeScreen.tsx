@@ -13,6 +13,7 @@ import { File } from 'expo-file-system';
 import {
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
+  useAudioRecorderState,
   useAudioRecorder,
 } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
@@ -24,6 +25,7 @@ import {
   UI_MAX_RECORD_MS,
 } from '../services/audio';
 import { runtime } from '../services/runtime';
+import { PillButton } from '../components/PillButton';
 import {
   MAX_AUDIO_FILE_BYTES,
   MAX_DURATION_MS,
@@ -45,6 +47,7 @@ export default function HomeScreen() {
   const [nudgeBusy, setNudgeBusy] = useState(false);
 
   const recorder = useAudioRecorder(RECORDING_OPTIONS);
+  const recorderState = useAudioRecorderState(recorder, 120);
 
   const recordingRef = useRef(false);
   const gestureActiveRef = useRef(false);
@@ -152,12 +155,13 @@ export default function HomeScreen() {
       try {
         const file = new File(uri);
         const bytes = await file.bytes();
-        await deleteTempRecording(uri);
         if (bytes.byteLength < 1 || bytes.byteLength > MAX_AUDIO_FILE_BYTES) {
+          await deleteTempRecording(uri);
           setError('Recording exceeded the 256 KB limit and was discarded.');
           return;
         }
         const row = await runtime.recordClip(bytes, durationMs, noteRef.current);
+        await deleteTempRecording(uri);
         if (!row) {
           setError('Recording was outside the accepted 0.5–8.5 second range.');
           return;
@@ -199,6 +203,7 @@ export default function HomeScreen() {
       }
 
       recorder.record();
+      if (!recorder.isRecording) throw new Error('Microphone recording did not start.');
       recordingRef.current = true;
       startedAtRef.current = Date.now();
       setRecording(true);
@@ -350,7 +355,25 @@ export default function HomeScreen() {
             : 'Slide left while holding to cancel · 0.5–8.0 s'}
         </Text>
         {recording && (
-          <Text style={styles.maxHint}>Auto-stops at 8.0 s</Text>
+          <View style={styles.meterWrap}>
+            <View style={styles.meterTrack}>
+              <View
+                style={[
+                  styles.meterFill,
+                  {
+                    width: `${Math.round(
+                      Math.max(0, Math.min(1, ((recorderState.metering ?? -60) + 60) / 60)) * 100
+                    )}%`,
+                  },
+                ]}
+              />
+            </View>
+            <Text style={styles.maxHint}>
+              {(recorderState.metering ?? -160) < -55
+                ? 'Mic level is very low — check microphone access'
+                : 'Speak or make a sound to check the mic · auto-stops at 8.0 s'}
+            </Text>
+          </View>
         )}
       </View>
 
@@ -363,7 +386,7 @@ export default function HomeScreen() {
           editable={!recording}
           maxLength={MAX_MEMORY_NOTE_CHARS}
           placeholder="A small thought for this moment…"
-          placeholderTextColor="#5d6472"
+          placeholderTextColor="#737F74"
           returnKeyType="done"
         />
         <Text style={styles.noteCount}>
@@ -374,19 +397,20 @@ export default function HomeScreen() {
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {toast ? <Text style={styles.toast}>{toast}</Text> : null}
 
-      <Pressable
+      <PillButton
+        label={nudgeBusy ? 'Sending…' : STRINGS.imHere}
+        variant="secondary"
         style={[styles.imHere, snap.demoMode && styles.disabled]}
         onPress={onImHere}
         disabled={snap.demoMode || nudgeBusy}
-      >
-        <Text style={styles.imHereText}>{STRINGS.imHere}</Text>
-      </Pressable>
+        accessibilityLabel="Send an I’m here nudge"
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, padding: 24, paddingTop: 48 },
+  root: { flex: 1, paddingHorizontal: 26, paddingTop: 34, paddingBottom: 18 },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -394,83 +418,93 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   brand: {
-    color: '#f2b880',
+    color: '#C89D72',
     fontSize: 13,
     letterSpacing: 2,
     textTransform: 'uppercase',
   },
-  greeting: { color: '#f5f1ea', fontSize: 24, fontWeight: '600', marginTop: 4 },
+  greeting: { color: '#F2F0E8', fontSize: 24, fontWeight: '600', marginTop: 4 },
   presencePill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#1a1e26',
+    backgroundColor: '#202922',
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 6,
     maxWidth: 190,
   },
-  presencePillOnline: { backgroundColor: '#1d2a24' },
-  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#5d6472' },
-  dotOnline: { backgroundColor: '#6fcf97' },
+  presencePillOnline: { backgroundColor: '#25382D' },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#737F74' },
+  dotOnline: { backgroundColor: '#8EB79A' },
   presenceText: { color: '#c9ced8', fontSize: 12, flexShrink: 1 },
   alertBanner: {
     marginTop: 16,
-    backgroundColor: '#3a2a1c',
+    backgroundColor: '#342D22',
     borderRadius: 12,
     padding: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
-  alertText: { color: '#f5d7b8', fontSize: 13, flex: 1 },
-  alertDismiss: { color: '#f2b880', fontWeight: '700', fontSize: 13 },
-  orbArea: { alignItems: 'center', marginTop: 36, marginBottom: 24 },
+  alertText: { color: '#E8CDAE', fontSize: 13, flex: 1 },
+  alertDismiss: { color: '#C89D72', fontWeight: '700', fontSize: 13 },
+  orbArea: { alignItems: 'center', marginTop: 28, marginBottom: 22 },
   orb: {
-    width: 220,
-    height: 220,
-    borderRadius: 110,
-    backgroundColor: '#1a1e26',
-    borderWidth: 2,
-    borderColor: '#2a2f3a',
+    width: 208,
+    height: 208,
+    borderRadius: 104,
+    backgroundColor: '#1B241E',
+    borderWidth: 1,
+    borderColor: '#38463B',
     alignItems: 'center',
     justifyContent: 'center',
   },
   orbRecording: {
-    backgroundColor: '#2b1f1a',
-    borderColor: '#f2b880',
+    backgroundColor: '#30271F',
+    borderColor: '#C89D72',
     transform: [{ scale: 1.04 }],
   },
   orbCancelling: {
     backgroundColor: '#2a1a1a',
-    borderColor: '#ff8a8a',
+    borderColor: '#E29A8F',
     transform: [{ scale: 0.96 }],
   },
-  orbTime: { color: '#f5f1ea', fontSize: 40, fontWeight: '700' },
-  orbSub: { color: '#a8adb8', fontSize: 14, marginTop: 6 },
-  hint: { color: '#a8adb8', fontSize: 13, marginTop: 18, textAlign: 'center' },
-  maxHint: { color: '#f2b880', fontSize: 12, marginTop: 6 },
+  orbTime: { color: '#F2F0E8', fontSize: 42, fontWeight: '500', letterSpacing: -1 },
+  orbSub: { color: '#AAB4AA', fontSize: 14, marginTop: 6 },
+  hint: { color: '#AAB4AA', fontSize: 13, marginTop: 18, textAlign: 'center' },
+  maxHint: { color: '#C89D72', fontSize: 12, marginTop: 6 },
+  meterWrap: { width: '100%', alignItems: 'center', marginTop: 6 },
+  meterTrack: {
+    width: '56%',
+    height: 5,
+    borderRadius: 3,
+    overflow: 'hidden',
+    backgroundColor: '#303642',
+  },
+  meterFill: { height: '100%', backgroundColor: '#C89D72' },
   noteBox: { marginTop: 4 },
-  noteLabel: { color: '#a8adb8', fontSize: 13, marginBottom: 6 },
+  noteLabel: { color: '#AAB4AA', fontSize: 13, marginBottom: 6 },
   noteInput: {
-    borderColor: '#2a2f3a',
+    backgroundColor: '#19201C',
+    borderColor: '#303A34',
     borderWidth: 1,
     borderRadius: 10,
-    color: '#f5f1ea',
+    color: '#F2F0E8',
     paddingHorizontal: 14,
     paddingVertical: 10,
     fontSize: 15,
   },
-  noteCount: { color: '#5d6472', fontSize: 11, alignSelf: 'flex-end', marginTop: 4 },
-  error: { color: '#ff8a8a', fontSize: 14, marginTop: 12 },
-  toast: { color: '#f2b880', fontSize: 14, marginTop: 12 },
+  noteCount: { color: '#737F74', fontSize: 11, alignSelf: 'flex-end', marginTop: 4 },
+  error: { color: '#E29A8F', fontSize: 14, marginTop: 12 },
+  toast: { color: '#C89D72', fontSize: 14, marginTop: 12 },
   imHere: {
     marginTop: 'auto',
-    backgroundColor: '#2a2f3a',
+    backgroundColor: '#2B342F',
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: 'center',
   },
   disabled: { opacity: 0.4 },
-  imHereText: { color: '#f5f1ea', fontWeight: '600', fontSize: 15 },
+  imHereText: { color: '#F2F0E8', fontWeight: '600', fontSize: 15 },
 });
