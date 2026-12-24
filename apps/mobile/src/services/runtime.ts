@@ -11,7 +11,9 @@ import {
   markSafetyMismatch,
   type ArshDbApi,
   type CreateMixPresetInput,
+  type MediaItemRow,
   type MixPresetRow,
+  type UpdateMediaItemMetadataInput,
 } from '../storage/db';
 import {
   createExpoFileStore,
@@ -34,6 +36,16 @@ import {
 import { deriveSafetyCodeKey, deriveSignalingKey } from '../utils/crypto';
 import { isSafeUuidV4 } from '../utils/protocol';
 import { finalizeRecordedClip } from './audio';
+import {
+  deleteMediaItem as deleteMediaVaultItem,
+  exportMediaParcel,
+  importLocalMediaBytes,
+  importMediaParcel,
+  updateMediaMetadata,
+  type ExportMediaParcelResult,
+  type ImportLocalMediaOptions,
+  type ImportMediaParcelResult,
+} from './mediaVault';
 import { recoverRestoreJournal, restoreFromArshbak } from './restore';
 import { startOrResumeRelink, type RelinkResult } from './relink';
 import {
@@ -62,6 +74,8 @@ export interface RuntimeSnapshot {
   syncAllowed: boolean;
   storageAlert: boolean;
   clipsVersion: number;
+  /** Local-only media vault revision; never triggers manifest sync. */
+  mediaVersion: number;
   manifestGen: number;
   lastError: string | null;
 }
@@ -93,6 +107,7 @@ export class ArshRuntime {
     syncAllowed: false,
     storageAlert: false,
     clipsVersion: 0,
+    mediaVersion: 0,
     manifestGen: 1,
     lastError: null,
   };
@@ -231,6 +246,12 @@ export class ArshRuntime {
     void this.db.getManifestGen().then((gen) => {
       this.emit({ clipsVersion: this.state.clipsVersion + 1, manifestGen: gen });
     });
+  }
+
+  private bumpMedia(): void {
+    // Media is local-only: bump a UI revision without touching manifest_gen or
+    // scheduling any manifest sync.
+    this.emit({ mediaVersion: this.state.mediaVersion + 1 });
   }
 
   private scheduleManifestSync(): void {
@@ -619,8 +640,74 @@ export class ArshRuntime {
   async clearLocalJar(): Promise<void> {
     if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
     await this.db.clearLocalJar(this.fs);
+    this.bumpMedia();
     this.bumpClips();
     this.scheduleManifestSync();
+  }
+
+  // -------------------- Phase 3 local media vault actions --------------------
+
+  async getMediaItems(): Promise<MediaItemRow[]> {
+    if (!this.initialized) return [];
+    return this.db.getAllMediaItems();
+  }
+
+  async importLocalMedia(
+    bytes: Uint8Array,
+    opts: ImportLocalMediaOptions = {}
+  ): Promise<MediaItemRow> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    const row = await importLocalMediaBytes(this.fs, this.db, bytes, opts);
+    this.bumpMedia();
+    return row;
+  }
+
+  async updateMediaItem(
+    id: string,
+    patch: UpdateMediaItemMetadataInput
+  ): Promise<MediaItemRow | null> {
+    if (!this.initialized || !isSafeUuidV4(id)) return null;
+    const row = await updateMediaMetadata(this.db, id, patch);
+    if (row) this.bumpMedia();
+    return row;
+  }
+
+  async deleteMediaItem(id: string): Promise<boolean> {
+    if (!this.initialized || !isSafeUuidV4(id)) return false;
+    const deleted = await deleteMediaVaultItem(this.fs, this.db, id);
+    if (deleted) this.bumpMedia();
+    return deleted;
+  }
+
+  async getMediaStorageBytes(): Promise<number> {
+    if (!this.initialized) return 0;
+    return this.db.getMediaStorageBytes();
+  }
+
+  async exportMediaParcel(
+    kind: 'FULL_VAULT' | 'SINGLE_KISS',
+    password: string,
+    ids?: string[]
+  ): Promise<ExportMediaParcelResult> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    const profile = await this.db.getCoupleProfile();
+    return exportMediaParcel(this.fs, this.db, {
+      kind,
+      ids,
+      password,
+      myName: profile?.my_name ?? this.state.myName,
+      partnerName: profile?.partner_name ?? this.state.partnerName,
+    });
+  }
+
+  async importMediaParcel(
+    bytes: Uint8Array,
+    password: string
+  ): Promise<ImportMediaParcelResult> {
+    if (!this.initialized) throw new Error('RUNTIME_NOT_READY');
+    const result = await importMediaParcel(this.fs, this.db, bytes, password);
+    if (result.importedCount > 0 || result.importedPresets > 0) this.bumpMedia();
+    return result;
   }
 
   async relink(): Promise<RelinkResult> {

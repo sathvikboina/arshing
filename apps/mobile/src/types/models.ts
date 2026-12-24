@@ -48,6 +48,20 @@ export type MoodTag = (typeof MOOD_TAGS)[number];
 export const TIME_OF_DAY_TAGS = ['Morning', 'Afternoon', 'Evening', 'Late Night'] as const;
 export type TimeOfDayTag = (typeof TIME_OF_DAY_TAGS)[number];
 
+/** Phase 3 local media vault (photos/videos stay local; parcels are explicit). */
+export const MEDIA_TYPES = ['photo', 'video'] as const;
+export type MediaType = (typeof MEDIA_TYPES)[number];
+
+export const ALLOWED_MEDIA_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'webm'] as const;
+export type MediaExtension = 'jpg' | 'jpeg' | 'png' | 'webp' | 'mp4' | 'webm';
+/** Canonical extension stored on disk (jpeg is normalized to jpg). */
+export type CanonicalMediaExtension = Exclude<MediaExtension, 'jpeg'>;
+
+export const MAX_MEDIA_FILE_BYTES = 50 * 1024 * 1024; // 50 MiB per item (reference cap)
+export const MAX_MEDIA_TOTAL_BYTES = 250 * 1024 * 1024; // 250 MiB per parcel vault
+export const MAX_MEDIA_DURATION_MS = 3_600_000; // 1 hour safety bound for video metadata
+export const MAX_MEDIA_NOTE_CHARS = 120;
+
 export type ClipAbortReason = 'APP_BACKGROUNDED' | 'USER_DELETED' | 'CHANNEL_CLOSING';
 export type ManifestAbortReason =
   | 'INVALID_SEQUENCE'

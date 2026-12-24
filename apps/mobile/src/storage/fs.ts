@@ -8,6 +8,8 @@ export const DIR_NAMES = {
   root: 'arsh',
   db: 'arsh/db',
   vault: 'arsh/vault',
+  /** Phase 3 local photo/video vault ("kisses/" confinement prefix). */
+  kisses: 'arsh/kisses',
   tmpTransfers: 'arsh/tmp/transfers',
   restoreStaging: 'arsh/restore_staging',
   quarantine: 'arsh/quarantine',
@@ -34,6 +36,7 @@ export function ensureDir(relative: string): Directory {
 export function ensureAppDirectories(): void {
   ensureDir(DIR_NAMES.db);
   ensureDir(DIR_NAMES.vault);
+  ensureDir(DIR_NAMES.kisses);
   ensureDir(DIR_NAMES.tmpTransfers);
   ensureDir(DIR_NAMES.restoreStaging);
   ensureDir(DIR_NAMES.quarantine);
@@ -85,7 +88,7 @@ export function availableDiskBytes(): number {
 
 // ---------- FileStore adapter (spec §7, §9) ----------
 
-export type ArshDirName = 'vault' | 'tmp/transfers' | 'restore_staging' | 'quarantine';
+export type ArshDirName = 'vault' | 'kisses' | 'tmp/transfers' | 'restore_staging' | 'quarantine';
 
 export interface FileEntry {
   name: string;

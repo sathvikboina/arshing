@@ -1,8 +1,8 @@
 // Local SQLite schema + data access (spec §3.2, §7, §8, §9) — WAL,
-// foreign_keys ON, user_version = 2, 5 tables (v1 + Phase 2 keepsake
-// migration). couple_profile + clips prefix are verbatim from the spec; the
-// clips tail and tables 3–4 are reconstructed from §7–§9 & §17.1 (the PDF
-// truncates table 2) and marked RECONSTRUCTED.
+// foreign_keys ON, user_version = 3, 6 tables (v1 + Phase 2 keepsake
+// migration + Phase 3 local media vault). couple_profile + clips prefix are
+// verbatim from the spec; the clips tail and tables 3–4 are reconstructed from
+// §7–§9 & §17.1 (the PDF truncates table 2) and marked RECONSTRUCTED.
 //
 // `createArshDbApi(db)` lets tests open independent real SQLite databases (one
 // per simulated phone) while production uses the singleton `getDbApi()`.
@@ -11,12 +11,19 @@ import type {
   ClipDirection,
   ClipMetaFrame,
   ClipRow,
+  MediaType,
   MoodTag,
   PairingVerificationState,
   SharedClipMetadata,
   TimeOfDayTag,
 } from '../types/models';
-import { MAX_AUDIO_FILE_BYTES, MAX_SEND_ATTEMPTS, RETRY_BACKOFF_MS } from '../types/models';
+import {
+  MAX_AUDIO_FILE_BYTES,
+  MAX_MEDIA_DURATION_MS,
+  MAX_MEDIA_FILE_BYTES,
+  MAX_SEND_ATTEMPTS,
+  RETRY_BACKOFF_MS,
+} from '../types/models';
 import type { BackupClip, BackupPayload } from '../backup/arshbak';
 import {
   DEFAULT_MOOD_TAG,
@@ -26,9 +33,16 @@ import {
   normalizeTimeOfDayTag,
   timeOfDayFromLegacyContextTag,
 } from '../utils/keepsakeMeta';
+import { isSha256Hex, isSafeUuidV4 } from '../utils/protocol';
+import {
+  MEDIA_DIR_NAME,
+  buildMediaFileName,
+  isValidMediaFileName,
+  parseMediaFileName,
+} from '../utils/media';
 import { ensureDir, DIR_NAMES, type FileStore } from './fs';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export interface SchemaMigration {
   version: number;
@@ -68,7 +82,76 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
       );
     `,
   },
+  {
+    version: 3,
+    sql: `
+      -- Phase 3 local photo/video vault. Media never enters the sync manifest;
+      -- only explicit encrypted parcel export/import moves it between phones.
+      CREATE TABLE IF NOT EXISTS media_items (
+        id TEXT PRIMARY KEY,
+        media_type TEXT NOT NULL CHECK (media_type IN ('photo', 'video')),
+        direction TEXT NOT NULL CHECK (direction IN ('sent', 'received')),
+        file_name TEXT NOT NULL UNIQUE CHECK (length(file_name) BETWEEN 5 AND 80),
+        file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes BETWEEN 1 AND 52428800),
+        checksum_sha256 TEXT NOT NULL CHECK (length(checksum_sha256) = 64),
+        duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms BETWEEN 0 AND 3600000),
+        note TEXT NOT NULL DEFAULT '' CHECK (length(note) <= 120),
+        mood_tag TEXT NOT NULL DEFAULT 'BIG_KISS'
+          CHECK (mood_tag IN ('GOODNIGHT', 'BIG_KISS', 'MISS_YOU', 'GIGGLES', 'MORNING', 'FOREVER')),
+        time_of_day_tag TEXT NOT NULL DEFAULT 'Morning'
+          CHECK (time_of_day_tag IN ('Morning', 'Afternoon', 'Evening', 'Late Night')),
+        is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
+        is_clip_locked INTEGER NOT NULL DEFAULT 0 CHECK (is_clip_locked IN (0, 1)),
+        created_at_ms INTEGER NOT NULL,
+        imported_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_media_items_created_at
+        ON media_items (created_at_ms DESC, id ASC);
+    `,
+  },
 ];
+
+export interface MediaItemRow {
+  id: string;
+  media_type: MediaType;
+  direction: ClipDirection;
+  file_name: string;
+  file_size_bytes: number;
+  checksum_sha256: string;
+  duration_ms: number;
+  note: string;
+  mood_tag: MoodTag;
+  time_of_day_tag: TimeOfDayTag;
+  is_favorite: 0 | 1;
+  is_clip_locked: 0 | 1;
+  created_at_ms: number;
+  imported_at_ms: number;
+}
+
+export interface InsertMediaItemInput {
+  id: string;
+  mediaType: MediaType;
+  direction: ClipDirection;
+  fileName: string;
+  fileSizeBytes: number;
+  checksumSha256: string;
+  durationMs: number;
+  note?: string;
+  moodTag?: MoodTag;
+  timeOfDayTag?: TimeOfDayTag;
+  isFavorite?: boolean;
+  isClipLocked?: boolean;
+  createdAtMs: number;
+  importedAtMs?: number;
+}
+
+export interface UpdateMediaItemMetadataInput {
+  note?: string;
+  moodTag?: MoodTag;
+  timeOfDayTag?: TimeOfDayTag;
+  isFavorite?: boolean;
+  isClipLocked?: boolean;
+}
 
 export interface MixPresetRow {
   id: number;
@@ -306,6 +389,17 @@ export interface ArshDbApi {
   getMixPresets(): Promise<MixPresetRow[]>;
   createMixPreset(input: CreateMixPresetInput): Promise<MixPresetRow>;
   deleteMixPreset(id: number): Promise<void>;
+
+  // Phase 3 local media vault (never participates in wire sync / manifest_gen)
+  getAllMediaItems(): Promise<MediaItemRow[]>;
+  getMediaItemById(id: string): Promise<MediaItemRow | null>;
+  insertMediaItem(input: InsertMediaItemInput): Promise<MediaItemRow>;
+  updateMediaItemMetadata(
+    id: string,
+    patch: UpdateMediaItemMetadataInput
+  ): Promise<MediaItemRow | null>;
+  deleteMediaItem(id: string, fs: FileStore): Promise<boolean>;
+  getMediaStorageBytes(): Promise<number>;
 
   // manifest
   readManifestSnapshot(): Promise<{ manifestGen: number; clips: ClipRow[] }>;
@@ -807,6 +901,146 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
       await db.runAsync('DELETE FROM mix_presets WHERE id = ?', id);
     },
 
+    // ---------- Phase 3 local media vault ----------
+    async getAllMediaItems() {
+      return db.getAllAsync<MediaItemRow>(
+        'SELECT * FROM media_items ORDER BY created_at_ms DESC, id ASC'
+      );
+    },
+
+    async getMediaItemById(id) {
+      return db.getFirstAsync<MediaItemRow>('SELECT * FROM media_items WHERE id = ?', id);
+    },
+
+    async insertMediaItem(input) {
+      const id = String(input.id).toLowerCase();
+      if (!isSafeUuidV4(id)) throw new Error('INVALID_MEDIA_ID');
+      if (input.mediaType !== 'photo' && input.mediaType !== 'video') {
+        throw new Error('INVALID_MEDIA_TYPE');
+      }
+      if (input.direction !== 'sent' && input.direction !== 'received') {
+        throw new Error('INVALID_MEDIA_DIRECTION');
+      }
+      const parsedName = parseMediaFileName(input.fileName, id);
+      if (!parsedName) throw new Error('INVALID_MEDIA_FILE_NAME');
+      if (input.fileName.toLowerCase() !== buildMediaFileName(id, parsedName.extension)) {
+        throw new Error('INVALID_MEDIA_FILE_NAME');
+      }
+      if (
+        (parsedName.extension === 'mp4' || parsedName.extension === 'webm') !==
+        (input.mediaType === 'video')
+      ) {
+        throw new Error('INVALID_MEDIA_TYPE');
+      }
+      if (
+        !Number.isInteger(input.fileSizeBytes) ||
+        input.fileSizeBytes < 1 ||
+        input.fileSizeBytes > MAX_MEDIA_FILE_BYTES
+      ) {
+        throw new Error('INVALID_MEDIA_SIZE');
+      }
+      if (!isSha256Hex(input.checksumSha256)) throw new Error('INVALID_MEDIA_CHECKSUM');
+      if (
+        !Number.isFinite(input.durationMs) ||
+        input.durationMs < 0 ||
+        input.durationMs > MAX_MEDIA_DURATION_MS
+      ) {
+        throw new Error('INVALID_MEDIA_DURATION');
+      }
+      if (!Number.isFinite(input.createdAtMs)) throw new Error('INVALID_MEDIA_TIMESTAMP');
+      const createdAtMs = Math.trunc(input.createdAtMs);
+      const importedAtMs = Math.trunc(input.importedAtMs ?? Date.now());
+      if (!Number.isFinite(importedAtMs)) throw new Error('INVALID_MEDIA_TIMESTAMP');
+      const note = String(input.note ?? '').trim().slice(0, 120);
+      const moodTag = normalizeMoodTag(input.moodTag);
+      const timeOfDayTag = normalizeTimeOfDayTag(input.timeOfDayTag, createdAtMs);
+      await db.runAsync(
+        `INSERT INTO media_items (
+           id, media_type, direction, file_name, file_size_bytes, checksum_sha256,
+           duration_ms, note, mood_tag, time_of_day_tag, is_favorite, is_clip_locked,
+           created_at_ms, imported_at_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        input.mediaType,
+        input.direction,
+        input.fileName.toLowerCase(),
+        input.fileSizeBytes,
+        input.checksumSha256.toLowerCase(),
+        Math.trunc(input.durationMs),
+        note,
+        moodTag,
+        timeOfDayTag,
+        input.isFavorite ? 1 : 0,
+        input.isClipLocked ? 1 : 0,
+        createdAtMs,
+        importedAtMs
+      );
+      const row = await db.getFirstAsync<MediaItemRow>(
+        'SELECT * FROM media_items WHERE id = ?',
+        id
+      );
+      if (!row) throw new Error('MEDIA_INSERT_FAILED');
+      return row;
+    },
+
+    async updateMediaItemMetadata(id, patch) {
+      const row = await db.getFirstAsync<MediaItemRow>(
+        'SELECT * FROM media_items WHERE id = ?',
+        id
+      );
+      if (!row) return null;
+      const nextNote =
+        patch.note === undefined ? row.note : String(patch.note).trim().slice(0, 120);
+      const nextMood = patch.moodTag === undefined ? row.mood_tag : normalizeMoodTag(patch.moodTag);
+      const nextTime =
+        patch.timeOfDayTag === undefined
+          ? row.time_of_day_tag
+          : normalizeTimeOfDayTag(patch.timeOfDayTag, row.created_at_ms);
+      const nextFavorite =
+        patch.isFavorite === undefined ? row.is_favorite : patch.isFavorite ? 1 : 0;
+      const nextLocked =
+        patch.isClipLocked === undefined ? row.is_clip_locked : patch.isClipLocked ? 1 : 0;
+      // Personal metadata only: never bumps manifest_gen and never syncs.
+      await db.runAsync(
+        `UPDATE media_items
+         SET note = ?, mood_tag = ?, time_of_day_tag = ?, is_favorite = ?, is_clip_locked = ?
+         WHERE id = ?`,
+        nextNote,
+        nextMood,
+        nextTime,
+        nextFavorite,
+        nextLocked,
+        id
+      );
+      return db.getFirstAsync<MediaItemRow>('SELECT * FROM media_items WHERE id = ?', id);
+    },
+
+    async deleteMediaItem(id, fs) {
+      const row = await db.getFirstAsync<MediaItemRow>(
+        'SELECT * FROM media_items WHERE id = ?',
+        id
+      );
+      if (!row) return false;
+      // Delete DB metadata first (like reclaim), then unlink only a strictly
+      // validated `kiss_<uuid>.<ext>` basename inside arsh/kisses.
+      await db.runAsync('DELETE FROM media_items WHERE id = ?', id);
+      if (isValidMediaFileName(row.file_name, row.id)) {
+        try {
+          await fs.deleteIfExists(MEDIA_DIR_NAME, row.file_name);
+        } catch {
+          // Best-effort cleanup; row is already gone so no UI ghost remains.
+        }
+      }
+      return true;
+    },
+
+    async getMediaStorageBytes() {
+      const row = await db.getFirstAsync<{ total: number }>(
+        'SELECT COALESCE(SUM(file_size_bytes), 0) AS total FROM media_items'
+      );
+      return row?.total ?? 0;
+    },
+
     // ---------- manifest ----------
     async readManifestSnapshot() {
       let manifestGen = 1;
@@ -1018,11 +1252,13 @@ export async function createArshDbApi(db: SQLite.SQLiteDatabase): Promise<ArshDb
 
     async clearLocalJar(fs) {
       await fs.clearDir('vault');
+      await fs.clearDir('kisses');
       await fs.clearDir('tmp/transfers');
       await fs.clearDir('quarantine');
       await fs.clearDir('restore_staging');
       await db.withExclusiveTransactionAsync(async (txn) => {
         await txn.runAsync('DELETE FROM clips');
+        await txn.runAsync('DELETE FROM media_items');
         await txn.runAsync('DELETE FROM deleted_clip_ids');
         await txn.runAsync(
           'UPDATE couple_profile SET manifest_gen = manifest_gen + 1, tombstone_gen = 0 WHERE id = 1'

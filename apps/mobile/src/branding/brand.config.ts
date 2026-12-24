@@ -24,6 +24,9 @@ export const BRAND = {
     keepsakeV11: true,
     sunlitRoseCreamTheme: true,
     customFonts: true,
+    // V1.2 (optional, gated on Phase 1+2 on-device QA): local photo/video vault
+    // and explicit encrypted .arsh parcel exchange. Media never auto-syncs.
+    mediaVault: true,
   },
   copy: {
     cameraPermission: 'Camera access is used only to scan your partner pairing QR code.',
