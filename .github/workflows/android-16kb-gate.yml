@@ -18,12 +18,15 @@ jobs:
           npm ci
           npm run typecheck
           npm test
-      - name: Install & test mobile
+      - name: Install mobile dependencies
         working-directory: apps/mobile
-        run: |
-          npm ci
-          npm run typecheck
-          npm test
+        run: npm ci
+      - name: Typecheck mobile
+        working-directory: apps/mobile
+        run: npm run typecheck
+      - name: Test mobile
+        working-directory: apps/mobile
+        run: npm test
 
   build-and-verify-16kb:
     needs: verify-tests
