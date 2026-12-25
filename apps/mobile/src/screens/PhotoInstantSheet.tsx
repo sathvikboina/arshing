@@ -42,6 +42,7 @@ import { preferences } from '../services/preferences';
 import {
   resolveMomentPermissions,
 } from '../services/momentPermissions';
+import { BRAND } from '../branding/brand.config';
 import { runtime } from '../services/runtime';
 import {
   VIDEO_INSTANT_MAX_DURATION_SEC,
@@ -556,8 +557,8 @@ export default function PhotoInstantSheet({
           <View style={styles.permissionBox}>
             <Text style={styles.permissionTitle}>Camera access needed</Text>
             <Text style={styles.permissionBody}>
-              Arsh uses the camera and microphone to capture and send private photos and videos to
-              your partner.
+              {BRAND.displayName} uses the camera and microphone to capture and send private photos and
+              videos to your partner.
             </Text>
             <Text style={styles.permissionBody}>
               {permissionState.cameraAction === 'request'
@@ -576,7 +577,9 @@ export default function PhotoInstantSheet({
         ) : !appActive ? (
           <View style={styles.permissionBox}>
             <Text style={styles.permissionTitle}>Camera paused</Text>
-            <Text style={styles.permissionBody}>Come back to Arsh to keep capturing Moments.</Text>
+            <Text style={styles.permissionBody}>
+              Come back to {BRAND.displayName} to keep capturing Moments.
+            </Text>
           </View>
         ) : null}
 

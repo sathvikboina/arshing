@@ -50,7 +50,7 @@ function describeBackupError(err: unknown): string {
         return 'Backup contains an unsafe ZIP entry and was rejected.';
       case 'INVALID_MAGIC':
       case 'INVALID_HEADER':
-        return 'That file is not a valid Arsh backup.';
+        return `That file is not a valid ${BRAND.displayName} backup.`;
       case 'MISSING_REQUIRED_ENTRY':
         return 'Backup is missing required metadata entries.';
       case 'TOO_MANY_ENTRIES':
@@ -77,7 +77,7 @@ function describeParcelError(err: unknown): string {
         return 'Parcel contains an unsafe or unexpected path and was rejected.';
       case 'INVALID_MAGIC':
       case 'INVALID_HEADER':
-        return 'That file is not a valid Arsh keepsake parcel.';
+        return `That file is not a valid ${BRAND.displayName} keepsake parcel.`;
       case 'MISSING_REQUIRED_ENTRY':
         return 'Parcel is missing required media or manifest entries.';
       case 'INVALID_MANIFEST':
@@ -660,7 +660,7 @@ export default function SettingsScreen({
               )}
 
               <Text style={styles.caption}>
-                Tip: If notifications arrive late on Samsung, Xiaomi, or OnePlus, set Arsh’s
+                Tip: If notifications arrive late on Samsung, Xiaomi, or OnePlus, set {BRAND.displayName}’s
                 battery usage to Unrestricted.
               </Text>
               {busy && <ActivityIndicator color={colors.accent} style={styles.spinner} />}

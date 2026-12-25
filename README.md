@@ -1,6 +1,6 @@
 # Arsh (internal codename) — two-phone private keepsake jar
 
-Arsh is a private two-phone keepsake jar built to the frozen V1 spec (`../arshv1.pdf`) with post-V1 features extended under explicit gates. Visible name/assets live only in `apps/mobile/src/branding/brand.config.ts` + `apps/mobile/src/i18n/en.ts` + `apps/mobile/assets/`.
+Arsh (display name **Sada** via `BRAND.displayName`) is a private two-phone keepsake jar built to the frozen V1 spec (`../arshv1.pdf`) with post-V1 features extended under explicit gates. Visible name/assets live only in `apps/mobile/src/branding/brand.config.ts` + `apps/mobile/src/i18n/en.ts` + `apps/mobile/assets/`.
 
 **Frozen identity (unchanged):** `com.sathvik.voicejar`, `arsh://pair`, `allowBackup: false`, `arm64-v8a` only. Branding renames never touch the application id, deep links, SQLite/Keystore identity, `.arshbak`, or parcels.
 

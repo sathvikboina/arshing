@@ -59,7 +59,7 @@ function describeParcelError(err: unknown): string {
         return 'Parcel contains an unsafe or unexpected path and was rejected.';
       case 'INVALID_MAGIC':
       case 'INVALID_HEADER':
-        return 'That file is not a valid Arsh keepsake parcel.';
+        return `That file is not a valid ${BRAND.displayName} keepsake parcel.`;
       case 'MISSING_REQUIRED_ENTRY':
         return 'Parcel is missing required media or manifest entries.';
       case 'INVALID_MANIFEST':

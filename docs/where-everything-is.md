@@ -24,7 +24,7 @@ The visible Arsh logo lives in **`apps/mobile/assets/`** and is wired to Android
 - **Path definitions:** `apps/mobile/src/branding/brand.config.ts` (`iconPath`, `splashPath`, `adaptiveIcon`, `splashBg`).
 - **Expo wiring:** `apps/mobile/app.config.ts` (`icon`, `primaryColor: '#C43D60'`, `android.adaptiveIcon`, `expo-splash-screen` plugin, `expo-camera`, permissions, scheme).
 - **Generated Android copies:** 25 `.webp` files in `apps/mobile/android/app/src/main/res/mipmap-*/ic_launcher*.webp` (5 densities × 5 files) plus 5 `drawable-*/splashscreen_logo.png` files (30 total). `apps/mobile/android/` is gitignored; regenerate via `npx expo prebuild --platform android --clean` when changing `assets/` + `brand.config.ts`.
-- **In-app logo mark:** `src/components/Icons.tsx` renders `ArshMark` (heart-with-voicewave SVG) in `App.tsx` (loading), `PairingScreen.tsx`, `HomeScreen.tsx`, `OrbHome.tsx`, and `VaultScreen.tsx` empty states alongside `BRAND.displayName` (`"Arsh"`).
+- **In-app logo mark:** `src/components/Icons.tsx` renders `ArshMark` (heart-with-voicewave SVG) in `App.tsx` (loading), `PairingScreen.tsx`, `HomeScreen.tsx`, `OrbHome.tsx`, and `VaultScreen.tsx` empty states alongside `BRAND.displayName` (`"Sada"`).
 - **Reference logo (do not copy identity):** the archived prototype's launcher/icons are in `../archive/arsh-reference/app/src/main/res/` (`mipmap-*`, `drawable/ic_launcher_foreground.xml`, `ic_launcher_background.xml`). Read-only reference only; never reintroduce its app id or scheme.
 
 ### "I want to change X by hand" — fastest lookup
@@ -77,13 +77,12 @@ The visible Arsh logo lives in **`apps/mobile/assets/`** and is wired to Android
 │   ├── arsh-reference/             # original Google AI Studio / Kotlin + Jetpack Compose prototype (79 files)
 │   ├── arsh-reference-snapshot.zip # snapshot of the reference tree
 │   └── SHA256SUMS                  # snapshot hash
-├── arsh-release/                   ← pre-existing local build outputs from 2026-12-21 (not regenerated since)
-│   ├── apk/release/app-release.apk
-│   └── bundle/release/app-release.aab
+├── arsh-release/                   ← local release artifacts (organized by date)
+│   ├── latest/2026-12-24/          # current CI build (arshv2.0.0.apk / arshv2.0.0.aab)
+│   └── archive/2026-12-21/         # earlier local build (app-release-2026-12-21.apk / .aab)
 ├── arshv1.pdf                      ← frozen V1 spec
 ├── future feature not now.pdf      ← deferred-feature notes
 ├── Arsh_Codebase_Comparison.{md,pdf,docx}  ← comparison report: archived Kotlin prototype vs monorepo
-├── Arsh_Work_Log_2026-12-24.{docx,xlsx}    ← STALE root copies (older than the canonical logs in arsh-monorepo/docs/)
 └── (the old `arsh/` prototype folder is no longer at this level; it was archived as archive/arsh-reference)
 ```
 
@@ -166,7 +165,7 @@ Local secrets file (gitignored): `apps/worker/.dev.vars`.
 
 | File | What lives there |
 | --- | --- |
-| `src/branding/brand.config.ts` | `BRAND`: `displayName: 'Arsh'`, `slug: 'arsh'`, `applicationId: 'com.sathvik.voicejar'`, `deepLinkScheme: 'arsh'`, asset paths, `splashBg`, adaptive icon block, `privacyPolicyUrl`, `supportEmail`, `features` flags, `copy.cameraPermission`. Also documents that the internal feature name `photoInstants` is compatibility-only (UI says Moments). |
+| `src/branding/brand.config.ts` | `BRAND`: `displayName: 'Sada'`, `slug: 'arsh'`, `applicationId: 'com.sathvik.voicejar'`, `deepLinkScheme: 'arsh'`, asset paths, `splashBg`, adaptive icon block, `privacyPolicyUrl`, `supportEmail`, `features` flags, `copy.cameraPermission`. Also documents that the internal feature name `photoInstants` is compatibility-only (UI says Moments). |
 | `app.config.ts` | Expo config: name/slug/version `0.1.0`, orientation, `userInterfaceStyle: 'dark'`, scheme `['arsh']`, icon paths, Android package, `allowBackup: false`, adaptive icon, permissions `['RECORD_AUDIO','CAMERA','INTERNET']`, `arsh://pair` intent filter, plugin list (`./plugins/withArm64Only`, `expo-splash-screen`, `expo-secure-store`, `expo-sqlite` with `withSQLiteVecExtension: false`, `expo-audio`, `expo-camera` with `recordAudioAndroid: true`), `extra` privacy/support. |
 | `assets/` | Icons/splash (see §0) and `assets/fonts/fraunces.ttf`, `assets/fonts/plus_jakarta_sans.ttf`. |
 | `src/config.ts` | `CONFIG` (worker/Supabase URLs, anon key, `requestTimeoutMs: 15_000`), `ICE_SERVERS_FALLBACK`, `isSoloDemoEnabled()`. |
@@ -349,7 +348,7 @@ Related build knobs:
 - `apps/mobile/app.config.ts` → `expo-sqlite` plugin `withSQLiteVecExtension: false` (excludes 4 KB-aligned `vec.so`).
 - `apps/mobile/scripts/patch-react-native-gradle-plugin.js` → removes foojay plugin portal resolution; runs on `npm install` (`postinstall`).
 - `apps/mobile/app.config.ts` → `android.allowBackup: false` blocks Google Drive auto-backup.
-- Release artifacts from earlier local builds: `../arsh-release/apk/release/app-release.apk`, `../arsh-release/bundle/release/app-release.aab` (dated 2026-12-21 — regenerate before shipping).
+- Release artifacts (local, outside git): `../arsh-release/latest/2026-12-24/arshv2.0.0.apk` / `.aab` (CI build `cfa5edc`); older build archived at `../arsh-release/archive/2026-12-21/`.
 - Generated native project (gitignored): `apps/mobile/android/` (contains `app/src/main/AndroidManifest.xml`, `MainActivity.kt`, `MainApplication.kt`, `res/…`, gradle files). Recreate with prebuild; don't edit by hand.
 
 ---
@@ -387,7 +386,7 @@ Related build knobs:
 | `../archive/arsh-reference/**` | Read-only reference; never build/edit/copy identity. |
 | `name-change` (repo root) | Untracked local scratch file; intentionally not part of the app. Leave untouched. |
 | `docs/work.md`, `docs/work-log-2026-12-24.md` | Intentionally deleted Markdown work logs; work history now lives in the generated `.docx` / `.xlsx` logs. Don't restore without being asked. |
-| `../arsh-release/**` | Build outputs from an earlier tree; regenerate from CI/prebuild before release. |
+| `../arsh-release/**` | Local release artifacts (`latest/2026-12-24` + `archive/2026-12-21`); regenerate from CI/prebuild before shipping. |
 | Root `../Arsh_Work_Log_2026-12-24.{docx,xlsx}` | Older duplicates; canonical logs are in `docs/`. |
 
 ---

@@ -1,7 +1,7 @@
 // All public-facing brand strings and asset paths live here (spec §12).
 // Renaming the product must only require editing this file + assets/i18n.
 export const BRAND = {
-  displayName: 'Arsh',
+  displayName: 'Sada',
   slug: 'arsh',
   // Frozen for Play uploads. Never derive from displayName; renames must not
   // change the Android package, deep-link scheme, or backup compatibility.
@@ -37,6 +37,6 @@ export const BRAND = {
   },
   copy: {
     cameraPermission:
-      'Arsh uses the camera and microphone to capture and send private photos and videos to your partner.',
+      'Sada uses the camera and microphone to capture and send private photos and videos to your partner.',
   },
 } as const;
