@@ -1,6 +1,6 @@
 # Where Everything Is — Arsh Codebase Map
 
-> **Last refreshed:** 2026-12-24 (working tree on `main` at `ee443af` + this doc).
+> **Last refreshed:** 2026-12-25 (working tree on `main` at `b1f7cf6` + this doc).
 > **Purpose:** one place to look up where every screen, service, asset, config value, secret, test, build step, and doc lives — and exactly which file to edit when you want to change something by hand.
 > **Canonical project:** `arsh-monorepo/` — all paths below are relative to the repo root unless they start with `../` (sibling of the repo).
 
@@ -78,7 +78,8 @@ The visible Arsh logo lives in **`apps/mobile/assets/`** and is wired to Android
 │   ├── arsh-reference-snapshot.zip # snapshot of the reference tree
 │   └── SHA256SUMS                  # snapshot hash
 ├── arsh-release/                   ← local release artifacts (organized by date)
-│   ├── latest/2026-12-24/          # current CI build (arshv2.0.0.apk / arshv2.0.0.aab)
+│   ├── latest/2026-12-25/          # current CI build (SadaV1.0.0.apk / SadaV1.0.0.aab)
+│   ├── latest/2026-12-24/          # previous CI build (arshv2.0.0.apk / arshv2.0.0.aab)
 │   └── archive/2026-12-21/         # earlier local build (app-release-2026-12-21.apk / .aab)
 ├── arshv1.pdf                      ← frozen V1 spec
 ├── future feature not now.pdf      ← deferred-feature notes
@@ -348,7 +349,7 @@ Related build knobs:
 - `apps/mobile/app.config.ts` → `expo-sqlite` plugin `withSQLiteVecExtension: false` (excludes 4 KB-aligned `vec.so`).
 - `apps/mobile/scripts/patch-react-native-gradle-plugin.js` → removes foojay plugin portal resolution; runs on `npm install` (`postinstall`).
 - `apps/mobile/app.config.ts` → `android.allowBackup: false` blocks Google Drive auto-backup.
-- Release artifacts (local, outside git): `../arsh-release/latest/2026-12-24/arshv2.0.0.apk` / `.aab` (CI build `cfa5edc`); older build archived at `../arsh-release/archive/2026-12-21/`.
+- Release artifacts (local, outside git): `../arsh-release/latest/2026-12-25/SadaV1.0.0.apk` / `.aab` (CI build `b1f7cf6`, also published at GitHub release `sada-v1.0.0`); previous build in `latest/2026-12-24/`, older build archived at `archive/2026-12-21/`.
 - Generated native project (gitignored): `apps/mobile/android/` (contains `app/src/main/AndroidManifest.xml`, `MainActivity.kt`, `MainApplication.kt`, `res/…`, gradle files). Recreate with prebuild; don't edit by hand.
 
 ---
@@ -386,7 +387,7 @@ Related build knobs:
 | `../archive/arsh-reference/**` | Read-only reference; never build/edit/copy identity. |
 | `name-change` (repo root) | Untracked local scratch file; intentionally not part of the app. Leave untouched. |
 | `docs/work.md`, `docs/work-log-2026-12-24.md` | Intentionally deleted Markdown work logs; work history now lives in the generated `.docx` / `.xlsx` logs. Don't restore without being asked. |
-| `../arsh-release/**` | Local release artifacts (`latest/2026-12-24` + `archive/2026-12-21`); regenerate from CI/prebuild before shipping. |
+| `../arsh-release/**` | Local release artifacts (`latest/2026-12-25` SadaV1.0.0 + older builds); regenerate from CI/prebuild before shipping. |
 | Root `../Arsh_Work_Log_2026-12-24.{docx,xlsx}` | Older duplicates; canonical logs are in `docs/`. |
 
 ---
